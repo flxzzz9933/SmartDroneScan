@@ -1,0 +1,553 @@
+import { SCENES, VIEW_POLICIES, ROUTE_PLANNERS, simulate } from "./simulator.mjs";
+import { canvasSurface, dot, drawCamera, drawFlightMap, drawOrbit, line } from "./view-renderers.mjs";
+
+const byId = (id) => document.getElementById(id);
+const scene = byId("scene");
+const budget = byId("budget");
+const scrubber = byId("scrubber");
+const play = byId("play");
+const previous = byId("previous");
+const next = byId("next");
+const speed = byId("speed");
+const chart = byId("coverage-chart");
+const map = byId("map");
+const camera = byId("cameraViewer");
+const observed = byId("observedView");
+const overview = byId("sceneViewer");
+const targetMarker = byId("cameraCandidates");
+const sceneFile = byId("sceneFile");
+const navigationFile = byId("navigationFile");
+const upAxis = byId("sceneUpAxis");
+const importStatus = byId("sceneImportStatus");
+const sampleButton = byId("sample-scene");
+const clearScene = byId("clear-scene");
+const cutaway = byId("sceneCutaway");
+const importedId = "local-model";
+const meshCanvases = { camera, observed, overview };
+const number = new Intl.NumberFormat("en");
+const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 });
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const lanes = [
+  { id: "a", label: "Strategy A", view: "nearest", route: "astar", palette: { route: "#70e2c2", observed: "#315f59", visible: "#4f9586" } },
+  { id: "b", label: "Strategy B", view: "gain", route: "astar", palette: { route: "#ffd086", observed: "#69553a", visible: "#9a7346" } },
+];
+const mapView = { zoom: 1, follow: false, center: null, panX: 0, panY: 0 };
+const viewDefaults = { angle: -.56, zoom: 1, center: null };
+const observedView = { ...viewDefaults, follow: true };
+const overviewView = { ...viewDefaults, follow: false };
+const states = { complete: "Full coverage", budget: "Budget reached", stalled: "No useful viewpoint" };
+
+let runs = [];
+let active = 0;
+let cursor = 0;
+let lastMove = 0;
+let progress = 0;
+let runVersion = 0;
+let lastReadout = "";
+let playing = false;
+let animation = null;
+let stepStarted = null;
+let lastPaint = 0;
+let imported = null;
+let candidateFile = null;
+let importBusy = false;
+
+function activeMesh() {
+  return scene.value === importedId ? imported : null;
+}
+
+function populate(select, choices, value) {
+  select.replaceChildren(...choices.map(({ id, name }) => new Option(name, id)));
+  select.value = value;
+}
+
+function prepareControls() {
+  populate(scene, SCENES, "studio");
+  for (const [index, lane] of lanes.entries()) {
+    const card = byId("strategy-template").content.firstElementChild.cloneNode(true);
+    card.dataset.lane = lane.id;
+    lane.card = card;
+    lane.fields = Object.fromEntries(Array.from(card.querySelectorAll("[data-field]"),
+      (field) => [field.dataset.field, field]));
+    lane.fields.title.textContent = lane.label;
+    lane.fields.tab.addEventListener("click", () => {
+      active = index;
+      render();
+    });
+    for (const [field, choices, label] of [
+      ["view", VIEW_POLICIES, "viewpoint policy"], ["route", ROUTE_PLANNERS, "route planner"],
+    ]) {
+      const select = lane.fields[field];
+      select.setAttribute("aria-label", lane.label + " " + label);
+      populate(select, choices, lane[field]);
+      select.addEventListener("change", () => {
+        active = index;
+        runComparison(false);
+      });
+    }
+    const row = document.createElement("tr");
+    row.append(...Array.from({ length: 5 }, (_, cell) => {
+      const value = document.createElement(cell === 0 ? "th" : "td");
+      if (cell === 0) value.scope = "row";
+      return value;
+    }));
+    lane.metricRow = row;
+    byId("metrics").append(row);
+    byId("taskList").append(card);
+  }
+}
+
+function frameAt(run) {
+  return run.frames[Math.min(cursor, run.frames.length - 1)];
+}
+
+function headingAt(run, frame) {
+  const look = frame.path[1] ?? run.frames[frame.step + 1]?.position;
+  const trail = run.frames[frame.step - 1]?.position;
+  if (look) return Math.atan2(look.y - frame.position.y, look.x - frame.position.x);
+  if (trail) return Math.atan2(frame.position.y - trail.y, frame.position.x - trail.x);
+  return -Math.PI / 2;
+}
+
+function poseAt(run, frame) {
+  const following = run.frames[frame.step + 1];
+  const angle = headingAt(run, frame);
+  const { x, y } = frame.position;
+  if (!following || progress === 0 || reducedMotion.matches) return { x: x + .5, y: y + .5, angle };
+  const turn = headingAt(run, following) - angle;
+  const shortestTurn = Math.atan2(Math.sin(turn), Math.cos(turn));
+  const easedTurn = Math.max(0, (progress - .62) / .38);
+  return {
+    x: x + .5 + (following.position.x - x) * progress,
+    y: y + .5 + (following.position.y - y) * progress,
+    angle: angle + shortestTurn * easedTurn,
+  };
+}
+
+function updateReadout() {
+  const selected = runs[active];
+  const current = frameAt(selected);
+  const cacheKey = [runVersion, cursor, active, playing].join(":");
+  if (cacheKey === lastReadout) return;
+  lastReadout = cacheKey;
+  byId("selectedTask").textContent = selected.scene.name + " · " + lanes[active].label;
+  byId("phase").textContent = current.step === selected.metrics.steps
+    ? states[selected.termination] : current.step === 0 ? "Ready" : "Move " + current.step;
+  const move = cursor > current.step ? "Ended at move " + current.step : "Move " + current.step;
+  byId("frameTime").textContent = move + " · perspective camera at grid position " + current.position.x + ", " + current.position.y;
+  byId("viewerInfo").textContent = number.format(current.observed.length) + (activeMesh()
+    ? " observed cells · source mesh clipped to observed footprint" : " observed cells · drag to orbit · wheel to zoom");
+  byId("sceneInfo").textContent = activeMesh() ? "Source mesh · drag to orbit · wheel to zoom" : "Complete scene geometry · drag to orbit · wheel to zoom";
+  scrubber.value = cursor;
+  scrubber.setAttribute("aria-valuetext", "Move " + cursor + " of " + lastMove);
+  byId("clock").textContent = cursor + " / " + lastMove + " moves";
+  previous.disabled = cursor === 0;
+  next.disabled = cursor === lastMove;
+  play.textContent = playing ? "Pause replay" : cursor === lastMove && lastMove > 0 ? "Play again" : "Play replay";
+
+  for (const [index, lane] of lanes.entries()) {
+    const run = runs[index];
+    const frame = frameAt(run);
+    lane.card.toggleAttribute("data-active", active === index);
+    lane.fields.tab.setAttribute("aria-pressed", String(active === index));
+    lane.fields.score.textContent = percent.format(frame.coverage);
+    lane.metricRow.toggleAttribute("data-active", active === index);
+    const values = [
+      lane.label,
+      percent.format(frame.coverage) + " (" + frame.observed.length + "/" + run.metrics.totalCells + ")",
+      frame.distance + " cells",
+      number.format(frame.waypoints),
+      number.format(frame.expanded),
+    ];
+    for (const [i, text] of values.entries()) lane.metricRow.cells[i].textContent = text;
+  }
+  drawChart();
+}
+
+function drawChart() {
+  const surface = canvasSurface(chart);
+  if (!surface || !runs.length) return;
+  const { context, width, height } = surface;
+  const left = 39;
+  const right = width - 14;
+  const top = 14;
+  const bottom = height - 22;
+  const xAt = (step) => left + (right - left) * step / Math.max(1, lastMove);
+  const yAt = (coverage) => bottom - (bottom - top) * coverage;
+  const project = ({ step, coverage }) => [xAt(step), yAt(coverage)];
+  context.font = "11px system-ui, sans-serif";
+  context.fillStyle = "#a0b2c5";
+  context.textAlign = "right";
+  for (const level of [0, .25, .5, .75, 1]) {
+    const y = yAt(level);
+    context.fillText(level * 100 + "%", left - 7, y + 3);
+    line(context, [[left, y], [right, y]], (p) => p, "#304252", .75);
+  }
+  context.textAlign = "center";
+  const ticks = new Set([0, Math.round(lastMove * .25), Math.round(lastMove * .5), Math.round(lastMove * .75), lastMove]);
+  for (const step of ticks) context.fillText(String(step), xAt(step), bottom + 15);
+
+  for (const [index, run] of runs.entries()) {
+    const color = lanes[index].palette.route;
+    context.globalAlpha = .30;
+    line(context, run.frames, project, color, 1.75);
+    context.globalAlpha = 1;
+    line(context, run.frames.slice(0, cursor + 1), project, color, 2.1);
+    dot(context, ...project(frameAt(run)), 3.4, color, "#152429", 1);
+  }
+  line(context, [[xAt(cursor), top], [xAt(cursor), bottom]], (p) => p, "#8ea5b3", .85, [2, 3]);
+  chart.setAttribute("aria-label", "Coverage by move. Final Strategy A " + percent.format(runs[0].metrics.coverage) + ", Strategy B " + percent.format(runs[1].metrics.coverage) + ".");
+}
+
+function render() {
+  if (!runs.length) return;
+  updateReadout();
+  const run = runs[active];
+  const frame = frameAt(run);
+  const pose = poseAt(run, frame);
+  const { palette, label } = lanes[active];
+  const degrees = (Math.round(pose.angle * 180 / Math.PI + 90) + 360) % 360;
+  const bearing = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(degrees / 45) % 8];
+  byId("cameraHeading").textContent = bearing + " " + String(degrees).padStart(3, "0") + "°";
+  map.dataset.step = frame.step;
+  camera.dataset.step = frame.step;
+  camera.dataset.heading = degrees;
+  map.setAttribute("aria-label", label + " flight route, position " + frame.position.x + ", " + frame.position.y + ", facing " + bearing);
+  camera.setAttribute("aria-label", label + " first-person camera, move " + frame.step + ", facing " + bearing);
+  drawFlightMap(map, run, frame, pose, mapView, palette);
+  const mesh = activeMesh();
+  if (mesh) {
+    mesh.views.draw(run, frame, pose, meshCanvases, observedView, overviewView, palette, targetMarker.checked, cutaway.checked);
+  } else {
+    drawOrbit(observed, run, frame, pose, observedView, palette, true);
+    drawCamera(camera, run.scene, frame, pose, targetMarker.checked);
+    drawOrbit(overview, run, frame, pose, overviewView, palette, false);
+  }
+}
+
+function pause() {
+  playing = false;
+  cancelAnimationFrame(animation);
+  stepStarted = null;
+}
+
+function moveTo(step) {
+  cursor = Math.max(0, Math.min(lastMove, step));
+  progress = 0;
+  render();
+}
+
+function animate(now) {
+  if (!playing) return;
+  const duration = 450 / Number(speed.value);
+  if (stepStarted === null) stepStarted = now - progress * duration;
+  const elapsed = now - stepStarted;
+  if (elapsed >= duration) {
+    const moves = Math.floor(elapsed / duration);
+    cursor = Math.min(lastMove, cursor + moves);
+    stepStarted += duration * moves;
+  }
+  if (cursor === lastMove) {
+    pause();
+    render();
+    return;
+  }
+  if (now - lastPaint >= (activeMesh() ? 64 : 29) || elapsed >= duration) {
+    progress = (now - stepStarted) / duration;
+    lastPaint = now;
+    render();
+  }
+  animation = requestAnimationFrame(animate);
+}
+
+function runComparison(reset) {
+  pause();
+  const note = byId("scene-note");
+  note.removeAttribute("data-error");
+  try {
+    const steps = Number(budget.value);
+    const mesh = activeMesh();
+    const layout = mesh ? { scene: mesh.navigation.scene } : { sceneId: scene.value };
+    runs = lanes.map(({ fields }) => simulate({
+      ...layout, viewPolicy: fields.view.value, routePlanner: fields.route.value, steps,
+    }));
+    byId("cutawayControl").hidden = !mesh;
+    byId("cameraViewport").toggleAttribute("data-mesh", Boolean(mesh));
+    byId("scene-source").textContent = mesh ? "GLB scene" : "Synthetic scene";
+    runVersion += 1;
+    lastMove = Math.max(...runs.map((run) => run.metrics.steps));
+    scrubber.max = lastMove;
+    scrubber.disabled = play.disabled = lastMove === 0;
+    byId("export").disabled = false;
+    note.textContent = runs[0].scene.description;
+    moveTo(reset ? 0 : cursor);
+  } catch (error) {
+    note.dataset.error = "";
+    note.textContent = error.message;
+  }
+}
+
+function setImportBusy(busy) {
+  importBusy = busy;
+  byId("sceneImport").setAttribute("aria-busy", String(busy));
+  for (const control of [sceneFile, navigationFile, upAxis, sampleButton, clearScene]) control.disabled = busy;
+}
+
+function importMessage(text, isError = false) {
+  importStatus.textContent = text;
+  importStatus.toggleAttribute("data-error", isError);
+}
+
+async function importScene(getFile, sample = false) {
+  if (importBusy) return;
+  pause();
+  render();
+  setImportBusy(true);
+  importMessage(sample ? "Opening sample…" : "Reading the GLB…");
+  let model;
+  let library;
+  let views;
+  try {
+    const [file, [models, navigationTools]] = await Promise.all([
+      getFile(), Promise.all([import("./scene-model.mjs"), import("./scene-navigation.mjs")]),
+    ]);
+    library = models;
+    candidateFile = file;
+    clearScene.hidden = false;
+    const name = file.name.replace(/\.glb$/i, "") || "Imported scene";
+    const metadata = { id: importedId, name };
+    model = await library.loadSceneModel(file, upAxis.value);
+    const sidecar = navigationFile.files[0];
+    importMessage(sidecar ? "Checking the navigation grid…" : "Finding a navigable floor…");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (sidecar?.size > 1024 * 1024) throw new Error("Choose a navigation JSON below 1 MiB.");
+    const navigation = sidecar
+      ? navigationTools.parseSceneNavigation(await sidecar.text(), metadata)
+      : navigationTools.deriveSceneNavigation(
+        library.collectSceneTriangles(model.root, navigationTools.MAX_NAVIGATION_TRIANGLES), metadata,
+      );
+    importMessage("Opening the three-dimensional views…");
+    views = new library.MeshSceneViews(model, navigation);
+    const old = imported;
+    imported = { navigation, views, name };
+    populate(scene, [...SCENES, navigation.scene], importedId);
+    resetScenePresentation();
+    runComparison(true);
+    old?.views.dispose();
+    importMessage((sample ? "Bundled sample" : "Model loaded locally") + " · " + navigation.scene.width + " × " + navigation.scene.height + " navigation cells");
+  } catch (error) {
+    if (views && views !== imported?.views) views.dispose();
+    else if (model && !views) library.disposeSceneModel(model.root);
+    importMessage(error.message || "Could not open the scene.", true);
+  } finally {
+    setImportBusy(false);
+  }
+}
+
+function resetScenePresentation() {
+  Object.assign(mapView, { zoom: 1, follow: false, center: null, panX: 0, panY: 0 });
+  for (const view of [observedView, overviewView]) Object.assign(view, viewDefaults);
+}
+
+function setFollow(view, toggle, follow) {
+  view.follow = follow;
+  toggle.checked = follow;
+}
+
+function zoom(view, factor) {
+  view.zoom = Math.min(4, Math.max(.65, view.zoom * factor));
+}
+
+function bindViewport(canvas, { drag, wheel, reset }) {
+  let pointer = null;
+  canvas.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || pointer) return;
+    pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener("pointermove", (event) => {
+    if (pointer?.id !== event.pointerId) return;
+    const dx = event.clientX - pointer.x;
+    const dy = event.clientY - pointer.y;
+    pointer.x = event.clientX;
+    pointer.y = event.clientY;
+    if (dx || dy) {
+      drag(dx, dy);
+      render();
+    }
+  });
+  canvas.addEventListener("lostpointercapture", () => { pointer = null; });
+  canvas.addEventListener("wheel", (event) => {
+    event.preventDefault();
+    wheel(event.deltaY);
+    render();
+  }, { passive: false });
+  canvas.addEventListener("dblclick", reset);
+}
+
+function currentPose() {
+  return poseAt(runs[active], frameAt(runs[active]));
+}
+
+function followMap() {
+  Object.assign(mapView, { zoom: 1.6, follow: true, panX: 0, panY: 0 });
+}
+
+function fitMap() {
+  Object.assign(mapView, { zoom: 1, follow: false, center: null, panX: 0, panY: 0 });
+  render();
+}
+
+function bindOrbit(canvas, view, prefix) {
+  const follow = byId(prefix + "Follow");
+  const reset = () => {
+    Object.assign(view, viewDefaults);
+    setFollow(view, follow, false);
+    render();
+  };
+  follow.addEventListener("change", () => {
+    view.follow = follow.checked;
+    view.center = follow.checked ? null : currentPose();
+    view.zoom = Math.max(view.zoom, 1.15);
+    render();
+  });
+  byId(prefix + "Reset").addEventListener("click", reset);
+  byId(prefix + "Drone").addEventListener("click", () => {
+    setFollow(view, follow, true);
+    view.zoom = 1.5;
+    render();
+  });
+  bindViewport(canvas, {
+    drag(dx) {
+      if (view.follow) view.center = currentPose();
+      setFollow(view, follow, false);
+      view.angle -= dx * .011;
+    },
+    wheel(delta) {
+      if (view.follow) view.center = currentPose();
+      setFollow(view, follow, false);
+      zoom(view, delta < 0 ? 1.14 : .88);
+    },
+    reset,
+  });
+}
+
+prepareControls();
+runComparison(true);
+scene.addEventListener("change", () => {
+  resetScenePresentation();
+  runComparison(true);
+});
+sceneFile.addEventListener("change", () => {
+  const file = sceneFile.files[0];
+  if (file) importScene(() => file);
+});
+navigationFile.addEventListener("change", () => {
+  if (candidateFile) importScene(() => candidateFile);
+  else importMessage("Choose the matching GLB next.");
+});
+upAxis.addEventListener("change", () => {
+  if (candidateFile) importScene(() => candidateFile);
+});
+sampleButton.addEventListener("click", () => {
+  if (importBusy) return;
+  sceneFile.value = navigationFile.value = "";
+  upAxis.value = "Y";
+  importScene(async () => {
+    const response = await fetch(new URL("./examples/inspection-lab.glb", import.meta.url));
+    if (!response.ok) throw new Error("Could not open the bundled GLB sample.");
+    return new File([await response.blob()], "Inspection Lab.glb", { type: "model/gltf-binary" });
+  }, true);
+});
+clearScene.addEventListener("click", () => {
+  imported?.views.dispose();
+  imported = candidateFile = null;
+  sceneFile.value = navigationFile.value = "";
+  clearScene.hidden = true;
+  populate(scene, SCENES, "studio");
+  resetScenePresentation();
+  runComparison(true);
+  importMessage("Files stay in this browser.");
+});
+budget.addEventListener("change", () => runComparison(true));
+play.addEventListener("click", () => {
+  if (playing) {
+    pause();
+    render();
+    return;
+  }
+  if (cursor === lastMove) moveTo(0);
+  playing = true;
+  render();
+  animation = requestAnimationFrame(animate);
+});
+for (const [control, target] of [
+  [previous, () => cursor - 1], [next, () => cursor + 1], [byId("latest"), () => lastMove],
+]) {
+  control.addEventListener("click", () => {
+    pause();
+    moveTo(target());
+  });
+}
+speed.addEventListener("change", () => { stepStarted = null; });
+scrubber.addEventListener("input", () => {
+  pause();
+  moveTo(Number(scrubber.value));
+});
+targetMarker.addEventListener("change", render);
+cutaway.addEventListener("change", render);
+
+byId("mapReset").addEventListener("click", fitMap);
+byId("mapFocus").addEventListener("click", () => { followMap(); render(); });
+byId("mapZoomIn").addEventListener("click", () => { zoom(mapView, 1.2); render(); });
+byId("mapZoomOut").addEventListener("click", () => { zoom(mapView, .83); render(); });
+bindViewport(map, {
+  drag(dx, dy) {
+    if (mapView.follow) mapView.center = currentPose();
+    mapView.follow = false;
+    mapView.panX += dx;
+    mapView.panY += dy;
+  },
+  wheel(delta) { zoom(mapView, delta < 0 ? 1.14 : .88); },
+  reset: fitMap,
+});
+bindOrbit(observed, observedView, "splat");
+bindOrbit(overview, overviewView, "scene");
+byId("alignViews").addEventListener("click", () => {
+  followMap();
+  for (const [view, toggle] of [[observedView, byId("splatFollow")], [overviewView, byId("sceneFollow")]]) {
+    setFollow(view, toggle, true);
+    view.angle = -currentPose().angle - Math.PI * .75;
+    view.zoom = 1.4;
+  }
+  render();
+});
+
+for (const button of document.querySelectorAll("[data-fullscreen]")) {
+  if (!document.fullscreenEnabled) button.hidden = true;
+  button.addEventListener("click", () => {
+    byId(button.dataset.fullscreen).requestFullscreen().catch((error) => {
+      byId("scene-note").textContent = error.message;
+    });
+  });
+}
+for (const button of document.querySelectorAll("[data-exitfullscreen]")) {
+  button.addEventListener("click", () => document.exitFullscreen());
+}
+
+byId("export").addEventListener("click", () => {
+  const output = {
+    schema: "smartdronescan-comparison-v1",
+    ...(activeMesh() ? { navigationTransform: activeMesh().navigation.transform } : {}),
+    runs: runs.map((run, index) => ({ strategy: lanes[index].label, ...run })),
+  };
+  const link = document.createElement("a");
+  link.download = "smartdronescan-" + scene.value + "-comparison.json";
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(output, null, 2)], { type: "application/json" }));
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+});
+const resize = new ResizeObserver(() => { render(); drawChart(); });
+for (const canvas of [map, camera, observed, overview, chart]) resize.observe(canvas);

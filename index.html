@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A flight workbench for comparing viewpoint selection and route planning in synthetic indoor scenes.">
+  <title>SmartDroneScan · Flight Workbench</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
+</head>
+<body class="unifiedworkbench">
+  <header class="appnav">
+    <a class="brand" href="./">SmartDroneScan <small>Flight workbench</small></a>
+    <nav aria-label="Workbench"><a href="#fourViews" aria-current="page">Four-view replay</a><a href="#qualityDetails">Metrics</a></nav>
+    <span class="badge" id="scene-source">Synthetic scene</span>
+  </header>
+  <main class="workbench-shell">
+    <aside class="taskrail" aria-label="Mission library">
+      <div class="railheading"><h2>Mission library</h2></div>
+      <label class="field"><span>Scene</span><select id="scene"></select></label>
+      <label class="field"><span>Move budget</span><select id="budget"><option value="16">16 moves</option><option value="32">32 moves</option><option value="40" selected>40 moves</option><option value="64">64 moves</option><option value="120">120 moves</option></select></label>
+      <details class="scene-import" id="sceneImport">
+        <summary>Load a scene model</summary>
+        <label class="field"><span>Up axis</span><select id="sceneUpAxis"><option value="Y">Y-up (glTF standard)</option><option value="Z">Z-up (legacy meshes)</option></select></label>
+        <label class="field"><span>Scene model (.glb)</span><input id="sceneFile" type="file" accept=".glb,model/gltf-binary"></label>
+        <label class="field"><span>Navigation grid (.json, optional)</span><input id="navigationFile" type="file" accept=".json,application/json"></label>
+        <div class="row"><button id="sample-scene" type="button">Try sample GLB</button><button id="clear-scene" type="button" hidden>Clear custom scene</button></div>
+        <p class="controlhint" id="sceneImportStatus" role="status">Files stay in this browser.</p>
+      </details>
+      <div class="tasklist" id="taskList"></div>
+      <button id="export" type="button" disabled>Export comparison ↓</button>
+    </aside>
+    <div class="mainwork">
+      <header class="selectionheading">
+        <div><h1 id="selectedTask">Flight replay</h1><p id="scene-note">Loading scene…</p></div>
+        <span id="phase" class="badge">Ready</span>
+      </header>
+      <section class="panel transport" aria-label="Mission replay controls">
+        <div class="row replaybar">
+          <button id="alignViews" type="button">Align views</button>
+          <button id="latest" type="button">Latest</button>
+          <button id="previous" type="button" aria-label="Previous move">←</button>
+          <button class="primary" id="play" type="button">Play replay</button>
+          <button id="next" type="button" aria-label="Next move">→</button>
+          <label>Speed <select id="speed"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+        </div>
+        <div class="row timeaxis"><input id="scrubber" type="range" min="0" max="0" value="0" aria-label="Flight timeline"><output id="clock" for="scrubber">0 / 0 moves</output></div>
+      </section>
+      <div class="fourviews" id="fourViews">
+        <section class="panel viewpanel routepanel" aria-labelledby="map-heading">
+          <div class="viewhead">
+            <h2 id="map-heading"><span class="viewnumber">1</span> Flight map</h2>
+            <div class="row"><button id="mapZoomIn" type="button" aria-label="Zoom in on map">+</button><button id="mapZoomOut" type="button" aria-label="Zoom out on map">−</button><button id="mapFocus" type="button">Locate drone</button><button id="mapReset" type="button">Fit</button><button type="button" data-fullscreen="mapViewport">Full screen</button></div>
+          </div>
+          <div class="mapviewport viewport" id="mapViewport"><button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button><canvas id="map" role="img" aria-label="Flight map"></canvas></div>
+          <div class="legend" aria-label="Map legend"><span class="route">Route</span><span class="target">Target</span><span class="camera">Camera heading</span><span>Shaded floor is observed</span></div>
+        </section>
+        <section class="panel viewpanel" aria-labelledby="observed-heading">
+          <div class="viewhead">
+            <h2 id="observed-heading"><span class="viewnumber">2</span> Observed map</h2>
+            <div class="row"><label class="followlabel"><input id="splatFollow" type="checkbox" checked>Follow replay</label><button id="splatDrone" type="button">Locate drone</button><button id="splatReset" type="button">Overview</button><button type="button" data-fullscreen="splatViewport">Full screen</button></div>
+          </div>
+          <div class="inspectviewport viewport" id="splatViewport"><button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button><canvas id="observedView" role="img" aria-label="Accumulated floor observations in 3D"></canvas></div>
+          <p class="controlhint" id="viewerInfo">Accumulated floor observations · drag to orbit · wheel to zoom</p>
+        </section>
+        <section class="panel viewpanel" aria-labelledby="camera-heading">
+          <div class="viewhead">
+            <h2 id="camera-heading"><span class="viewnumber">3</span> Drone camera</h2>
+            <div class="row"><label class="followlabel"><input id="cameraCandidates" type="checkbox" checked>Target marker</label><button type="button" data-fullscreen="cameraViewport">Full screen</button></div>
+          </div>
+          <div class="cameraimage viewport" id="cameraViewport"><button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button><canvas id="cameraViewer" role="img" aria-label="First-person drone camera"></canvas><span class="crosshair" aria-hidden="true"></span><span id="cameraHeading" class="camera-heading"></span></div>
+          <p class="controlhint" id="frameTime">Perspective camera along the replay route</p>
+        </section>
+        <section class="panel viewpanel" aria-labelledby="scene-heading">
+          <div class="viewhead">
+            <h2 id="scene-heading"><span class="viewnumber">4</span> Scene overview</h2>
+            <div class="row"><label id="cutawayControl" class="followlabel" hidden><input id="sceneCutaway" type="checkbox" checked>Cutaway</label><label class="followlabel"><input id="sceneFollow" type="checkbox">Follow replay</label><button id="sceneDrone" type="button">Locate drone</button><button id="sceneReset" type="button">Overview</button><button type="button" data-fullscreen="sceneViewport">Full screen</button></div>
+          </div>
+          <div class="inspectviewport viewport" id="sceneViewport"><button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button><canvas id="sceneViewer" role="img" aria-label="Complete synthetic scene and drone route"></canvas></div>
+          <p class="controlhint" id="sceneInfo">Complete scene geometry · drag to orbit · wheel to zoom</p>
+        </section>
+      </div>
+      <section class="panel" id="qualityDetails" aria-labelledby="metrics-heading">
+        <div class="viewhead"><h2 id="metrics-heading">Coverage over time</h2><div class="legend"><span class="route">Strategy A</span><span class="target">Strategy B</span></div></div>
+        <div class="tablewrap"><table><thead><tr><th scope="col">Strategy</th><th scope="col">Observed</th><th scope="col">Distance</th><th scope="col">Waypoints reached</th><th scope="col">Cells expanded</th></tr></thead><tbody id="metrics"></tbody></table></div>
+        <canvas id="coverage-chart" role="img" aria-label="Coverage by move for both strategies"></canvas>
+        <p class="controlhint">Coverage counts floor cells seen by the omnidirectional grid sensor. The camera shows a forward perspective along the same path.</p>
+      </section>
+    </div>
+  </main>
+  <template id="strategy-template">
+    <article class="taskcard">
+      <button type="button" class="strategy-select" data-field="tab"><span data-field="title"></span><small data-field="score"></small></button>
+      <label class="field"><span>Viewpoint policy</span><select data-field="view"></select></label>
+      <label class="field"><span>Route planner</span><select data-field="route"></select></label>
+    </article>
+  </template>
+  <noscript><p class="fatal">Enable JavaScript to run the simulator.</p></noscript>
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>
