@@ -2,6 +2,8 @@
 
 SmartDroneScan is a 3D drone simulator for testing next-best-view policies in indoor scenes. Fly with the keyboard or run your own controller in a separate process. The simulator checks each path against the scene geometry and returns RGB, sparse depth, and the actual camera pose. A shared timeline links the flight map, external 3D Gaussian reconstruction, drone camera, and source scene.
 
+![Inspection Lab replay with the flight map, first-person camera, ground-truth scene, and the reconstruction window awaiting an external result](docs/media/spatial-flight.png)
+
 Open the [Inspection Lab flight replay](examples/inspection-lab-flight.json) from the repository. Select **Inspection Lab** in **Free flight**, choose **Open replay**, and click **Play replay**.
 
 ## Fly a 3D scene
