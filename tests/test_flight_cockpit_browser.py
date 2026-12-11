@@ -1,0 +1,229 @@
+"""Browser regressions for the local cockpit and external controller boundary."""
+
+from contextlib import contextmanager
+import json
+import os
+import re
+from struct import pack
+from threading import Thread
+import unittest
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from serve_workbench import SceneAsset, SceneCatalog, WORKBENCH, WorkbenchServer
+
+
+BROWSER = os.environ.get('SMARTDRONESCAN_TEST_BROWSER')
+
+
+@unittest.skipUnless(BROWSER, 'Set SMARTDRONESCAN_TEST_BROWSER to run the cockpit browser regressions.')
+class FlightCockpitBrowserTests(unittest.TestCase):
+    @contextmanager
+    def workbench(self, catalog=SceneCatalog()):
+        from playwright.sync_api import sync_playwright
+
+        with WorkbenchServer(0, catalog) as server, sync_playwright() as playwright:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            url = f'http://127.0.0.1:{server.server_port}/'
+            browser = playwright.chromium.launch(executable_path=BROWSER, args=[
+                '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+            ])
+
+            def request(endpoint, payload=None):
+                body = None if payload is None else json.dumps(payload).encode('utf-8')
+                req = Request(url + 'api/flight/v1/' + endpoint, body, headers={'Content-Type': 'application/json'})
+                with urlopen(req, timeout=5) as response:
+                    return json.load(response)
+
+            try:
+                page = browser.new_page(viewport={'width': 1280, 'height': 900})
+                page.goto(url)
+                yield page, request
+            finally:
+                browser.close()
+                server.shutdown()
+
+    def test_flight_axes_gimbal_and_read_only_replay(self):
+        from playwright.sync_api import expect
+
+        with self.workbench() as (page, request):
+            camera = page.locator('#cameraViewer')
+            phase = page.locator('#phase')
+            expect(phase).to_have_text('Live', timeout=15000)
+            expect(page.locator('#selectedTask')).to_have_text('Inspection Lab')
+            self.assertEqual(page.locator('#fourViews > section').count(), 4)
+            expect(page.locator('#reconstructionEmpty')).to_be_visible()
+            expect(page.locator('#observedView')).to_be_hidden()
+            expect(page.get_by_role('heading', name='4 Ground truth')).to_be_visible()
+            with self.assertRaises(HTTPError) as manual_has_no_lease:
+                request('state')
+            self.assertEqual(manual_has_no_lease.exception.code, 404)
+
+            page.locator('#scene').select_option('studio')
+            expect(page.locator('#selectedTask')).to_have_text('Design Studio')
+            expect(phase).to_have_text('Live')
+            position = camera.get_attribute('data-position')
+            initial = tuple(map(float, position.split(', ')))
+            body = camera.get_attribute('data-body-yaw')
+            page.locator('#spatialKeyboard').click()
+            expect(camera).to_be_focused()
+            camera.evaluate("""
+                (canvas) => {
+                  for (const key of ['w', 'd', 'r', 'e']) canvas.dispatchEvent(new KeyboardEvent('keydown', {key}));
+                  for (const key of ['w', 'd', 'r', 'e']) canvas.dispatchEvent(new KeyboardEvent('keyup', {key}));
+                }
+            """)
+            page.wait_for_function("""
+                ([startX, startY, startZ, startYaw]) => {
+                  const { position, bodyYaw } = document.querySelector('#cameraViewer').dataset;
+                  const [x, y, z] = position.split(', ').map(Number);
+                  return x !== startX && y > startY && z !== startZ && bodyYaw !== startYaw;
+                }
+            """, arg=[*initial, body], timeout=12000)
+            expect(phase).to_have_text('Live')
+
+            def drag():
+                camera.scroll_into_view_if_needed()
+                box = camera.bounding_box()
+                x, y = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x + 55, y - 40, steps=6)
+                page.mouse.up()
+
+            body = camera.get_attribute('data-body-yaw')
+            pitch = camera.get_attribute('data-pitch')
+            drag()
+            expect(camera).not_to_have_attribute('data-pitch', pitch)
+            expect(phase).to_have_text('Live')
+            expect(camera).to_have_attribute('data-body-yaw', body)
+            expect(camera).not_to_have_attribute('data-heading', body)
+
+            page.locator('#gimbalToggle').click()
+            expect(phase).to_have_text('Live')
+            expect(camera).to_have_attribute('data-pitch', '0')
+            expect(camera).to_have_attribute('data-heading', body)
+            drag()
+            expect(camera).not_to_have_attribute('data-body-yaw', body)
+            expect(phase).to_have_text('Live')
+            page.wait_for_function("""
+                () => {
+                  const { heading, bodyYaw } = document.querySelector('#cameraViewer').dataset;
+                  return heading === bodyYaw;
+                }
+            """)
+            expect(camera).to_have_attribute('data-pitch', '0')
+
+            fields = 'x y z scale_0 scale_1 scale_2 rot_0 rot_1 rot_2 rot_3 f_dc_0 f_dc_1 f_dc_2 opacity'
+            header = 'ply\nformat binary_little_endian 1.0\nelement vertex 2\n'
+            header += ''.join(f'property float {field}\n' for field in fields.split()) + 'end_header\n'
+            gaussians = pack('<28f', 0, 0, 0, -1, -2, -2, 1, 0, 0, 0, 1, 0, 0, 6,
+                             1, 1, 1, -1, -2, -2, 1, 0, 0, 0, 0, 1, 0, 6)
+            page.locator('#reconstructionFile').set_input_files({
+                'name': 'test-reconstruction.ply', 'mimeType': 'application/octet-stream',
+                'buffer': header.encode() + gaussians,
+            })
+            expect(page.locator('#reconstructionView')).to_be_visible(timeout=10000)
+            expect(page.locator('#reconstructionStatus')).to_contain_text('2 Gaussians')
+            page.locator('#reconstructionCutaway').check()
+
+            slider = page.locator('#scrubber')
+            slider.press('Home')
+            expect(phase).to_have_text('Replay')
+            expect(page.locator('#reconstructionView')).to_be_hidden()
+            expect(page.locator('#gimbalToggle')).to_be_disabled()
+            expect(page.locator('#spatialKeyboard')).to_be_disabled()
+            replay_position = camera.get_attribute('data-position')
+            camera.focus()
+            page.keyboard.press('w')
+            expect(camera).to_have_attribute('data-position', replay_position)
+            page.locator('#latest').click()
+            expect(phase).to_have_text('Live')
+            expect(page.locator('#reconstructionView')).to_be_visible()
+
+            live_position = camera.get_attribute('data-position')
+            page.get_by_role('button', name='Import scene').click()
+            expect(page.locator('#sceneFile')).to_be_visible()
+            expect(page.locator('#sceneUpAxis')).to_be_focused()
+            page.locator('#sceneUpAxis').press('ArrowDown')
+            expect(camera).to_have_attribute('data-position', live_position)
+            page.locator('#sample-scene').click()
+            expect(page.locator('#selectedTask')).to_have_text('Inspection Lab', timeout=15000)
+            expect(phase).to_have_text('Live')
+            expect(page.locator('#gimbalToggle')).to_have_text('Gimbal off')
+            expect(camera).to_have_attribute('data-pitch', '0')
+            expect(page.locator('#reconstructionView')).to_be_hidden()
+            page.locator('#spatialLoad').set_input_files(WORKBENCH / 'examples' / 'inspection-lab-flight.json')
+            expect(page.locator('#spatialStatus')).to_contain_text('Replay loaded')
+            expect(phase).to_have_text('Replay')
+            expect(page.locator('#latest')).to_have_text('Last frame')
+            page.locator('#latest').click()
+            expect(phase).to_have_text('Replay')
+            expect(page.locator('#spatialKeyboard')).to_be_disabled()
+            page.set_viewport_size({'width': 390, 'height': 844})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth === innerWidth"))
+
+    def test_external_mode_keeps_the_scene_and_rejects_prior_run_commands(self):
+        from playwright.sync_api import expect
+
+        with self.workbench() as (page, request):
+            expect(page.locator('#phase')).to_have_text('Live', timeout=15000)
+            selected = page.locator('#scene').input_value()
+            page.get_by_role('button', name='External algorithm').click()
+            expect(page.locator('#scene')).to_have_value(selected)
+            expect(page.locator('#spatialControls')).to_be_hidden()
+            expect(page.locator('#spatialApi')).to_have_text('Controller disabled')
+            expect(page.get_by_text('Local HTTP', exact=True)).to_be_visible()
+            expect(page.locator('#bridgeEndpoint code')).to_have_text(re.compile(r'/api/flight/v1/$'))
+            page.get_by_text('Example commands').click()
+            expect(page.get_by_label('Depth clearance')).to_have_value(re.compile(r'python examples/spatial-strategy.py'))
+            expect(page.get_by_label('Panoramic survey')).to_have_value(re.compile(r'--policy examples/survey-strategy.py$'))
+            page.locator('#connectAlgorithm').click()
+            expect(page.locator('#spatialApi')).to_have_text('Bridge ready · waiting for strategy', timeout=10000)
+            state = request('state')
+            self.assertEqual(state['controlMode'], 'external')
+            strategy = request('strategy/attach', {'runId': state['runId'], 'name': 'Browser regression'})
+            expect(page.locator('#spatialApi')).to_contain_text('Controller connected')
+            state = request('state')
+            command = {
+                'runId': state['runId'], 'observationId': state['observationId'],
+                **{field: state['pose'][field] for field in ('position', 'bodyYaw', 'cameraYaw', 'cameraPitch')},
+                'strategyId': strategy['id'], 'strategyToken': strategy['strategyToken'],
+            }
+            command['cameraYaw'] = .4
+            camera = page.locator('#cameraViewer')
+            heading = camera.get_attribute('data-heading')
+            response = request('commands', command)
+            self.assertEqual(response['status'], 'queued')
+            expect(camera).not_to_have_attribute('data-heading', heading)
+            expect(page.locator('#phase')).to_have_text('Live')
+            page.get_by_role('button', name='Free flight').click()
+            expect(page.locator('#phase')).to_have_text('Live')
+            expect(page.locator('#scene')).to_have_value(selected)
+            expect(page.locator('#spatialControls')).to_be_visible()
+            page.get_by_role('button', name='External algorithm').click()
+            page.locator('#connectAlgorithm').click()
+            expect(page.locator('#spatialApi')).to_have_text('Bridge ready · waiting for strategy', timeout=10000)
+            self.assertNotEqual(request('state')['runId'], command['runId'])
+            with self.assertRaises(HTTPError) as stale_command:
+                request('commands', command)
+            self.assertEqual(stale_command.exception.code, 409)
+
+    def test_bare_url_opens_3d_catalog_default_and_lists_other_scenes(self):
+        from playwright.sync_api import expect
+
+        sample = WORKBENCH / 'examples' / 'inspection-lab.glb'
+        catalog = SceneCatalog((
+            SceneAsset('catalog-lab', 'Catalog Lab', 'Local scene library', 'Y', sample, None, {}),
+            SceneAsset('catalog-second', 'Second room', 'Local scene library', 'Y', sample, None, {}),
+        ), 'catalog-lab')
+        with self.workbench(catalog) as (page, _):
+            expect(page.locator('#phase')).to_have_text('Live', timeout=25000)
+            expect(page.get_by_role('button', name='Free flight')).to_have_attribute('aria-pressed', 'true')
+            expect(page.locator('#scene')).to_have_value('dataset:catalog-lab')
+            expect(page.locator('#scene-source')).to_have_text('Local scene library')
+            page.get_by_label('Scene', exact=True).select_option('dataset:catalog-second')
+            expect(page.locator('#selectedTask')).to_have_text('Second room', timeout=20000)
+            expect(page.locator('#phase')).to_have_text('Live')
+            expect(page.locator('#cameraViewer')).to_have_attribute('data-position', re.compile(r'[-\d., ]+'))

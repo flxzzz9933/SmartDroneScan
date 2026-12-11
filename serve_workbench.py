@@ -31,7 +31,7 @@ STATIC_FILES = {
     '/styles.css': ('styles.css', 'text/css; charset=utf-8'),
     **{f'/{name}.mjs': (f'{name}.mjs', 'text/javascript; charset=utf-8') for name in (
         'app', 'simulator', 'scene-model', 'scene-navigation', 'view-renderers',
-        'spatial-flight', 'spatial-geometry', 'spatial-workbench',
+        'spatial-flight', 'spatial-geometry', 'spatial-workbench', 'gaussian-reconstruction',
     )},
     **{f'/vendor/{name}.js': (f'vendor/{name}.js', 'text/javascript; charset=utf-8') for name in (
         'three.module', 'GLTFLoader', 'BufferGeometryUtils',
@@ -205,12 +205,12 @@ def load_catalog(manifest, asset_roots=(), default_scene=None):
 
 
 class WorkbenchServer(ThreadingHTTPServer):
-    def __init__(self, port, catalog):
+    def __init__(self, port, catalog, reconstruction_root=None):
         self.catalog_json = json.dumps(catalog.response(), ensure_ascii=False).encode('utf-8')
         self.assets = catalog.asset_routes()
         self.index = (WORKBENCH / 'index.html').read_bytes()
         self.index = self.index.replace(FLIGHT_META, b'<meta name="smartdronescan-flight-api" content="./api/flight/v1/">', 1)
-        self.flight = FlightBridge()
+        self.flight = FlightBridge(reconstruction_root)
         if catalog.scenes:
             if CATALOG_META not in self.index:
                 raise ValueError('Could not find the scene-library marker in index.html.')
@@ -277,7 +277,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_bytes(self.server.index, 'text/html; charset=utf-8', include_body)
         elif path.startswith(PREFIX):
             try:
-                self.send_flight_json(200, self.server.flight.get(path[len(PREFIX):]), include_body)
+                endpoint = path[len(PREFIX):]
+                if endpoint.startswith('reconstructions/'):
+                    self.send_asset(self.server.flight.reconstruction_path(endpoint), 'application/octet-stream', include_body)
+                else:
+                    self.send_flight_json(200, self.server.flight.get(endpoint), include_body)
             except FlightError as error:
                 self.send_flight_json(error.status, {'schema': SCHEMA, 'error': str(error)}, include_body)
         elif path == '/api/scenes':
@@ -335,6 +339,7 @@ def main():
     parser.add_argument('--manifest', type=Path, help='Original scenes.json or smartdronescan-dataset-v1 manifest.')
     parser.add_argument('--asset-root', type=Path, action='append', help='Authorized directory for local assets. May be repeated.')
     parser.add_argument('--default-scene', help='Scene ID to open on startup.')
+    parser.add_argument('--reconstruction-root', type=Path, help='Local directory from which a mapper may publish Gaussian PLY snapshots.')
     args = parser.parse_args()
     manifest = args.manifest or os.environ.get('SMARTDRONESCAN_DATASET_MANIFEST')
     if not manifest:
@@ -343,7 +348,10 @@ def main():
         if not manifest and (args.asset_root or args.default_scene):
             parser.error('Set --manifest to configure dataset roots or a default scene.')
         catalog = load_catalog(manifest, args.asset_root, args.default_scene) if manifest else SceneCatalog()
-        with WorkbenchServer(args.port, catalog) as server:
+        reconstruction_root = args.reconstruction_root.resolve(strict=True) if args.reconstruction_root else None
+        if reconstruction_root is not None and not reconstruction_root.is_dir():
+            parser.error('The reconstruction root must be a directory.')
+        with WorkbenchServer(args.port, catalog, reconstruction_root) as server:
             print(f'SmartDroneScan at http://127.0.0.1:{server.server_port}/ ({len(catalog.scenes)} local scenes)', flush=True)
             server.serve_forever()
     except (ValueError, OSError) as error:

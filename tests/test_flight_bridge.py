@@ -1,11 +1,14 @@
 import http.client
 import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
 from threading import Barrier, Thread
 import unittest
 from unittest.mock import patch
 
-from flight_bridge import FlightBridge, FlightError, SCHEMA
+from flight_bridge import FlightBridge, FlightError, GAUSSIAN_PROPERTIES, SCHEMA
 from serve_workbench import SceneCatalog, WorkbenchServer
 
 
@@ -80,6 +83,85 @@ class FlightBridgeTests(unittest.TestCase):
             self.assertEqual(bridge.get('replay')['runId'], 'flight-2')
             bridge.post('detach', {'runId': 'flight-2', 'owner': 'browser-2'})
             self.assertFalse(bridge.get('state')['connected'])
+
+    def test_explicit_modes_bind_one_named_strategy_and_clear_stale_commands(self):
+        bridge = FlightBridge()
+        attach = {'runId': 'flight-1', 'name': 'Depth clearance'}
+        bridge.post('sync', {**sync_payload(), 'controlMode': 'manual'})
+        self.assertFalse(bridge.get('state')['readyForCommand'])
+        for endpoint, payload in [('commands', command()), ('strategy/attach', attach)]:
+            with self.assertRaises(FlightError) as manual:
+                bridge.post(endpoint, payload)
+            self.assertEqual(manual.exception.status, 409)
+
+        bridge.post('sync', {**sync_payload(), 'controlMode': 'external'})
+        self.assertEqual(bridge.get('state')['strategy']['status'], 'waiting')
+        _, first = bridge.post('strategy/attach', attach)
+        lease = {'runId': 'flight-1', 'strategyId': first['id'], 'strategyToken': first['strategyToken']}
+        self.assertEqual(bridge.get('state')['strategy']['name'], 'Depth clearance')
+        self.assertNotIn('strategyToken', str(bridge.get('state')))
+        for endpoint, payload in [('commands', command()), ('strategy/attach', attach)]:
+            with self.assertRaises(FlightError) as second_process:
+                bridge.post(endpoint, payload)
+            self.assertEqual(second_process.exception.status, 409)
+
+        bridge.post('commands', {**command(), **lease})
+        _, result = bridge.post('sync', {'owner': 'browser-1', 'runId': 'flight-1'})
+        self.assertNotIn('strategyToken', result['command'])
+        bridge.post('strategy/release', lease)
+        self.assertEqual(bridge.get('state')['lastCommand']['status'], 'rejected')
+        _, second = bridge.post('strategy/attach', {**attach, 'name': 'Panoramic survey'})
+        self.assertNotEqual(first['id'], second['id'])
+        with self.assertRaises(FlightError):
+            bridge.post('commands', {**command(), **lease})
+
+    def test_strategy_heartbeat_expiry_discards_an_undelivered_command(self):
+        bridge = FlightBridge()
+        with patch('flight_bridge.monotonic', return_value=100):
+            bridge.post('sync', {**sync_payload(), 'controlMode': 'external'})
+            _, strategy = bridge.post('strategy/attach', {'runId': 'flight-1', 'name': 'Test policy'})
+            bridge.post('commands', {**command(), 'strategyId': strategy['id'], 'strategyToken': strategy['strategyToken']})
+        with patch('flight_bridge.monotonic', return_value=113):
+            _, result = bridge.post('sync', {'owner': 'browser-1', 'runId': 'flight-1'})
+            self.assertIsNone(result['command'])
+            self.assertEqual(result['strategy']['status'], 'disconnected')
+            self.assertEqual(bridge.get('state')['lastCommand']['status'], 'rejected')
+
+    def test_reconstruction_snapshots_bind_to_observed_time_and_live_scene(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            export = root / 'view-4.ply'
+            properties = sorted(GAUSSIAN_PROPERTIES)
+            header = [b'ply', b'format binary_little_endian 1.0', b'element vertex 1',
+                      *(b'property float ' + field for field in properties), b'end_header', b'']
+            export.write_bytes(b'\n'.join(header) + struct.pack('<14f', *(float(field == b'rot_0') for field in properties)))
+            bridge = FlightBridge(root)
+            active = sync_payload(observation=4)
+            active['state'].update(scene={'fingerprint': 'scene-xy'}, timeSeconds=2.5)
+            bridge.post('sync', active)
+            payload = {'runId': 'flight-1', 'sceneFingerprint': 'scene-xy', 'observationId': 4, 'file': export.name}
+            for mismatch in ({'runId': 'old'}, {'sceneFingerprint': 'different'}, {'observationId': 9},
+                             {'file': '../outside.ply'}, {'file': str(export)}):
+                with self.assertRaises(FlightError):
+                    bridge.post('reconstructions', {**payload, **mismatch})
+            status, meta = bridge.post('reconstructions', payload)
+            self.assertEqual(status, 201)
+            self.assertEqual(meta['timeSeconds'], 2.5)
+            self.assertEqual(meta['upAxis'], 'Y')
+            self.assertNotIn(export.name, str(meta))
+            path = f"reconstructions/{meta['id']}.ply"
+            self.assertEqual(bridge.reconstruction_path(path), export)
+            self.assertEqual(bridge.get('state')['reconstructions'], [meta])
+            bridge.post('detach', {'runId': 'flight-1', 'owner': 'browser-1'})
+            _, restored = bridge.post('sync', active)
+            self.assertEqual(restored['reconstructions'], [meta])
+            with self.assertRaises(FlightError):
+                bridge.post('reconstructions', payload)
+            export.write_bytes(b'ply\nchanged\n')
+            with self.assertRaises(FlightError):
+                bridge.reconstruction_path(path)
+            bridge.post('sync', sync_payload(run='flight-2'))
+            self.assertEqual(bridge.get('state')['reconstructions'], [])
 
 
 class FlightHttpTests(unittest.TestCase):

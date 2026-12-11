@@ -1,9 +1,11 @@
 """Send local viewpoint decisions to an open Spatial flight tab with Python's standard library."""
 
 import argparse
+import importlib.util
 import json
 import math
 from pathlib import Path
+from threading import Event, Thread
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -16,6 +18,7 @@ class FlightClient:
         if parsed.scheme != 'http' or parsed.hostname not in {'localhost', '127.0.0.1'} or parsed.username or parsed.password:
             raise ValueError('Use the HTTP loopback workbench address.')
         self.base = f'http://{parsed.netloc}/api/flight/v1/'
+        self.lease = {}
 
     def request(self, endpoint, payload=None):
         body = None if payload is None else json.dumps(payload).encode('utf-8')
@@ -39,6 +42,31 @@ class FlightClient:
                 return state
             time.sleep(.15)
         raise RuntimeError('The flight did not update within 20 seconds. Keep its workbench tab visible.')
+
+    def attach(self, state, name):
+        if state.get('controlMode', 'legacy') == 'legacy':
+            return
+        attachment = self.request('strategy/attach', {'runId': state['runId'], 'name': name})
+        self.lease = {'runId': state['runId'], 'strategyId': attachment['id'], 'strategyToken': attachment['strategyToken']}
+        print(f"Attached {attachment['name']} to {state['scene']['name']} ({state['runId']}).", flush=True)
+
+    def keep_alive(self, stop):
+        while not stop.wait(2):
+            if not self.lease:
+                return
+            try:
+                self.request('strategy/heartbeat', self.lease)
+            except (RuntimeError, OSError):
+                # The command or state request reports a lost session to the foreground loop.
+                pass
+
+    def release(self):
+        if self.lease:
+            try:
+                self.request('strategy/release', self.lease)
+            except (RuntimeError, OSError):
+                pass
+            self.lease = {}
 
 
 def wrap(angle):
@@ -64,6 +92,8 @@ def choose_viewpoints(state, turn):
         'cameraYaw': wrap(pose['cameraYaw'] + side * .29),
         'cameraPitch': max(-.5, min(.5, pose['cameraPitch'] - side * .12)),
     }
+    if state.get('gimbalEnabled') is False:
+        base.update(cameraYaw=0, cameraPitch=0)
     yielded = 0
     for _, x, y in sorted(rays):
         nearby = [depth['values'][(y + dy) * width + x + dx] for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1))]
@@ -82,16 +112,17 @@ def choose_viewpoints(state, turn):
         if yielded == 3:
             break
     # A camera-only command acquires a new observation from the same position.
-    yield {**base, 'position': pose['position'], 'cameraYaw': wrap(pose['cameraYaw'] + .60)}
+    if state.get('gimbalEnabled') is False:
+        yield {**base, 'position': pose['position'], 'bodyYaw': wrap(pose['bodyYaw'] + .60)}
+    else:
+        yield {**base, 'position': pose['position'], 'cameraYaw': wrap(pose['cameraYaw'] + .60)}
 
 
-def fly(client, steps):
-    run_id = None
+def fly(client, steps, choose, run_id):
     for index in range(steps):
         state = client.await_state(lambda item: item['readyForCommand'], run_id)
-        run_id = state['runId']
-        for command in choose_viewpoints(state, index):
-            queued = client.request('commands', command)
+        for command in choose(state, index):
+            queued = client.request('commands', {**command, **client.lease})
             command_id = queued['commandId']
 
             def finished(item):
@@ -108,18 +139,41 @@ def fly(client, steps):
             raise RuntimeError('No suggested viewpoint passed the simulator checks.')
 
 
+def load_policy(path):
+    spec = importlib.util.spec_from_file_location('local_flight_policy', path.resolve())
+    if spec is None or spec.loader is None:
+        raise ValueError('Choose a Python source file for --policy.')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    choose = getattr(module, 'choose_viewpoints', None)
+    if not callable(choose):
+        raise ValueError('The policy must define choose_viewpoints(state, turn).')
+    return getattr(module, 'STRATEGY_NAME', path.stem), choose
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--url', default='http://127.0.0.1:8000', help='Local workbench URL.')
     parser.add_argument('--steps', type=int, default=6, choices=range(1, 31), metavar='1–30')
+    parser.add_argument('--policy', type=Path, help='Python file exporting choose_viewpoints(state, turn).')
     parser.add_argument('--replay', type=Path, help='Optional path for a completed flight replay JSON.')
     args = parser.parse_args()
     try:
         client = FlightClient(args.url)
-        fly(client, args.steps)
-        if args.replay:
-            args.replay.write_text(json.dumps(client.request('replay'), indent=2), encoding='utf-8')
-            print(f'Replay written to {args.replay}')
+        name, choose = load_policy(args.policy) if args.policy else ('Depth clearance', choose_viewpoints)
+        state = client.await_state(lambda _: True)
+        client.attach(state, name)
+        stop = Event()
+        heartbeat = Thread(target=client.keep_alive, args=(stop,), daemon=True)
+        heartbeat.start()
+        try:
+            fly(client, args.steps, choose, state['runId'])
+            if args.replay:
+                args.replay.write_text(json.dumps(client.request('replay'), indent=2), encoding='utf-8')
+                print(f'Replay written to {args.replay}')
+        finally:
+            stop.set()
+            client.release()
     except (ValueError, OSError, RuntimeError) as error:
         parser.exit(1, f'{error}\n')
 

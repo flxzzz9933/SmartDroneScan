@@ -4,22 +4,27 @@ The local Python server relays decisions between a controller and the browser's 
 
 ## Start a session
 
-Run `python3 serve_workbench.py --port 8000` from the repository root. Open [the workbench](http://127.0.0.1:8000/), load a GLB scene, and select **Spatial flight**. [Open directly in Spatial flight](http://127.0.0.1:8000/?mode=spatial). Keep the browser open while the controller runs.
+Run `python3 serve_workbench.py --port 8000` from the repository root. Open the [External algorithm workbench](http://127.0.0.1:8000/?mode=external), select a scene, and click **Enable controller**. Keep the browser open while the controller runs. Free flight uses local keyboard controls.
 
 | Method and path | Purpose |
 | --- | --- |
 | `GET /api/flight/v1/state` | Read the latest observation and most recent command status. |
+| `POST /api/flight/v1/strategy/attach` | Reserve this run for one named strategy and receive its command credential. |
+| `POST /api/flight/v1/strategy/heartbeat` | Keep the strategy attachment live. |
+| `POST /api/flight/v1/strategy/release` | Disconnect the strategy and release the run for another process. |
 | `POST /api/flight/v1/commands` | Submit one absolute target pose for that observation. |
 | `GET /api/flight/v1/replay` | Get the session's recorded trajectory and command history. |
+| `POST /api/flight/v1/reconstructions` | Publish a Gaussian snapshot for an observation from the current run. |
 
 ## Control loop
 
-1. Wait for `connected` and `readyForCommand` in the state. Read `runId`, `observationId`, `pose`, and `camera` together.
-2. Compute a target and submit it with both IDs. HTTP 202 returns a `commandId` with status `queued`.
-3. Poll for the matching `lastCommand.commandId` and wait for `arrived` or `rejected`. A move in progress may report `accepted`. A rejection includes a `reason` string.
-4. Read the new observation after `arrived`. A rejected flight can be retried from the same observation when its ID is still current. Loading or resetting a scene creates a new `runId`.
+1. Read a `connected` state and attach with `{"runId":"value from state","name":"My policy"}`. HTTP 201 returns `id`, `name`, and `strategyToken`. Copy the returned `id` into the `strategyId` field for later requests. The browser shows the strategy name.
+2. Send the `runId`, `strategyId`, and `strategyToken` to the heartbeat endpoint every 2 seconds while working. The attachment expires after 12 seconds without a heartbeat or an accepted command. A second process can attach after release or expiration.
+3. Wait for `readyForCommand`. Read `observationId`, `pose`, and `camera` together. Submit the chosen target with the session, observation, and strategy fields. HTTP 202 returns a `commandId` with status `queued`.
+4. Poll for the matching `lastCommand.commandId`. A move in progress may report `accepted`. Wait for `arrived` or `rejected`. A rejection includes `reason`. Read the new observation after `arrived`. Retry a rejected flight from the same observation if its ID is still current.
+5. When finished, call the release endpoint with the same fields as heartbeat. Disabling the browser controller revokes its attachment. Changing scenes or resetting the flight creates a new `runId`.
 
-`GET state` returns HTTP 404 before the browser publishes its first observation. `POST commands` returns HTTP 400 for malformed JSON or invalid pose fields, and HTTP 409 for a busy or disconnected browser or an outdated run or observation. These errors include an `error` field. Bounds and geometry checks run in the browser after a valid request is queued, so read `lastCommand` for that decision.
+`GET state` returns HTTP 404 before the browser publishes its first observation. After disconnect, the last state is readable with `connected: false`. `POST commands` returns HTTP 400 for malformed JSON or invalid pose fields and HTTP 409 for a busy or disconnected browser, outdated run or observation, or obsolete strategy credential. These errors include an `error` field. Bounds and geometry checks run in the browser after a valid request is queued, so read `lastCommand` for that decision.
 
 Use the values from the current state before choosing a target. The values below only show the command shape.
 
@@ -27,6 +32,8 @@ Use the values from the current state before choosing a target. The values below
 {
   "runId": "value from state",
   "observationId": 12,
+  "strategyId": "id from attach",
+  "strategyToken": "strategyToken from attach",
   "position": { "x": 0.8, "y": 1.35, "z": 0.6 },
   "bodyYaw": 0.25,
   "cameraYaw": -0.45,
@@ -42,6 +49,7 @@ Use the values from the current state before choosing a target. The values below
 | `bodyYaw` | Body heading in radians within ±π. Zero faces +X, and positive yaw turns toward +Z. |
 | `cameraYaw` | Gimbal yaw in radians within ±π, relative to the body. |
 | `cameraPitch` | Gimbal pitch in radians, limited to ±80°. Positive angles look up. |
+| `gimbalEnabled` | When false, the workbench sets both gimbal angles to zero. Body yaw remains available. |
 | `pose`, `timeSeconds` | Simulator pose and time at which the current `camera` observation was captured. |
 | `flight.currentPose`, `flight.timeSeconds` | Latest progress reported by the browser, including intermediate poses during flight. |
 | `camera` | World-space optical position and forward/right/up vectors, `intrinsics`, and `rgbDataUrl` with the 320×180 camera PNG. |
@@ -53,8 +61,26 @@ State also includes scene identity, flight bounds, and the drone radius. Each co
 
 ## Replay and scene data
 
-The four views share the same replay position. Download a replay from the workbench or save the replay endpoint response. The recording includes completed segments and final command outcomes, including rejection reasons. Import the JSON after opening the same scene and orientation. The workbench reconstructs the replay from the recorded flight time and poses.
+The four views share the same replay position. Download a replay from the workbench or save the replay endpoint response. The recording includes completed segments and final command outcomes, including rejection reasons. Import the JSON after opening the same scene and orientation. The workbench reconstructs the replay from the recorded flight time and poses. Keep your PLY files alongside exported replays so you can load them again at the corresponding replay time.
 
-For a working controller, run the [Python example](../examples/spatial-strategy.py) with `--help` or follow the quick start in the [README](../README.md#fly-a-3d-scene).
+## Publish reconstruction snapshots
+
+Start the server with `--reconstruction-root /path/to/mapper-output`. Enable the controller in the browser to supply RGB, depth, time, camera pose, and scene identity to your mapper. The mapper can read these observations independently of the process that submits flight decisions.
+
+For each snapshot, write a finished binary little-endian Gaussian PLY with a distinct name under the configured directory. Export it in the flight's Y-up world frame in meters. If your mapper stores coordinates relative to its first camera or an internal origin, transform the Gaussian centers and rotations into the flight world frame before export. Publish with the `runId`, `scene.fingerprint`, and `observationId` of the last observation included in that model.
+
+```json
+{
+  "runId": "value from state",
+  "sceneFingerprint": "scene.fingerprint from state",
+  "observationId": 12,
+  "file": "run-example/view-012.ply",
+  "label": "External mapper · view 12"
+}
+```
+
+`POST /api/flight/v1/reconstructions` returns HTTP 201 and a `url` scoped to the active run. The server uses the time associated with the observation, and the workbench displays the latest published snapshot at or before the timeline position. Preserve each snapshot file after publishing so earlier timeline positions remain available. Up to 120 snapshots per run are accepted. The PLY renderer uses base spherical-harmonic color, log-scale, quaternion rotation, and opacity from each Gaussian. The replay JSON records the flight and command history. PLY snapshots can be imported separately in window 2.
+
+For a working controller, run the Python example with `--help` or follow the quick start. Its `--policy` option calls `choose_viewpoints(state, turn)`, where `turn` is the zero-based decision number in this process. Yield one or more pose dictionaries with the run and observation fields. The example tries them in order when the simulator rejects a candidate. Set `STRATEGY_NAME` in the policy file to control the label shown in the browser. [Python controller](../examples/spatial-strategy.py), [panoramic policy](../examples/survey-strategy.py), [quick start](../README.md#fly-a-3d-scene)
 
 The [scene catalog and grid comparison API](simulator-api.md) explains local datasets, scene units, mesh format constraints, and the optional two-dimensional baseline.

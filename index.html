@@ -6,73 +6,56 @@
   <meta name="description" content="A four-view flight workbench for comparing viewpoint selection and route planning in indoor 3D scenes.">
   <meta name="smartdronescan-scene-library" content="">
   <meta name="smartdronescan-flight-api" content="">
-  <title>SmartDroneScan · Flight Workbench</title>
+  <title>SmartDroneScan</title>
   <link rel="stylesheet" href="./styles.css">
   <script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
 </head>
-<body class="unifiedworkbench">
+<body>
   <header class="appnav">
-    <a class="brand" href="./">SmartDroneScan <small>Flight workbench</small></a>
-    <nav aria-label="Workbench"><a href="#fourViews" aria-current="page">Four-view replay</a><a href="#qualityDetails">Metrics</a></nav>
-    <span class="badge" id="scene-source">Loading scene</span>
+    <a class="brand" href="./">SmartDroneScan</a>
+    <div class="mode-picker" aria-label="Flight mode" role="group">
+      <button type="button" data-flight-mode="spatial" aria-pressed="false">Free flight</button>
+      <button type="button" data-flight-mode="external" aria-pressed="false">External algorithm</button>
+      <button type="button" data-flight-mode="grid" aria-pressed="false">Grid comparison</button>
+    </div>
   </header>
   <main class="workbench-shell">
-    <aside class="taskrail" aria-label="Mission library">
-      <div class="railheading"><h2>Mission library</h2></div>
-      <label class="field"><span>Scene</span><select id="scene" disabled></select></label>
-      <label class="field"><span>Mode</span><select id="flightMode"><option value="grid">Grid comparison</option><option value="spatial">Spatial flight</option></select></label>
-      <label class="field" id="gridBudget"><span>Move budget</span><select id="budget"><option value="16">16 moves</option><option value="32">32 moves</option><option value="40" selected>40 moves</option><option value="64">64 moves</option><option value="120">120 moves</option></select></label>
-      <section id="spatialControls" aria-label="Spatial flight controls" hidden>
-        <div class="row"><button class="primary" id="spatialDemo" type="button">Demo flight</button><button id="spatialReset" type="button">Reset flight</button></div>
-        <p class="controlhint" id="spatialStatus" role="status">Ready</p>
-        <div class="spatial-nudges" aria-label="Fly relative to the drone">
-          <button type="button" data-spatial-nudge="forward 0.45">Forward</button><button type="button" data-spatial-nudge="forward -0.45">Back</button>
-          <button type="button" data-spatial-nudge="right -0.45">Left</button><button type="button" data-spatial-nudge="right 0.45">Right</button>
-          <button type="button" data-spatial-nudge="up 0.35">Climb</button><button type="button" data-spatial-nudge="up -0.35">Descend</button>
-        </div>
-        <button type="button" id="spatialKeyboard" aria-describedby="spatialKeys">Enable keyboard</button>
-        <p class="controlhint" id="spatialKeys">WASD move · R/F climb/descend · Q/E turn body · arrows turn camera</p>
-        <details>
-          <summary>Combined viewpoint</summary>
-          <form id="spatialManual">
-            <label class="field"><span>Forward (m)</span><input type="number" name="forward" step="any" value="0" required></label>
-            <label class="field"><span>Right (m)</span><input type="number" name="right" step="any" value="0" required></label>
-            <label class="field"><span>Up (m)</span><input type="number" name="up" step="any" value="0" required></label>
-            <label class="field"><span>Body turn (°)</span><input type="number" name="bodyTurn" step="any" value="0" required></label>
-            <label class="field"><span>Camera turn (°)</span><input type="number" name="cameraTurn" step="any" value="0" required></label>
-            <label class="field"><span>Camera tilt (°)</span><input type="number" name="cameraTilt" step="any" value="0" required></label>
-            <button type="submit">Fly to viewpoint</button>
-          </form>
-        </details>
-        <label class="field"><span>Open a flight replay</span><input type="file" id="spatialLoad" accept=".json,application/json"></label>
-        <p class="controlhint" id="spatialApi" role="status"></p>
-      </section>
-      <details class="scene-import" id="sceneImport">
-        <summary>Load a scene model</summary>
-        <label class="field"><span>Up axis</span><select id="sceneUpAxis"><option value="Y">Y-up (glTF standard)</option><option value="Z">Z-up (legacy meshes)</option></select></label>
-        <label class="field"><span>Scene model (.glb)</span><input id="sceneFile" type="file" accept=".glb,model/gltf-binary"></label>
-        <label class="field"><span>Navigation grid (.json, optional)</span><input id="navigationFile" type="file" accept=".json,application/json"></label>
-        <div class="row"><button id="sample-scene" type="button">Try sample GLB</button><button id="clear-scene" type="button" hidden>Clear custom scene</button></div>
-        <p class="controlhint" id="sceneImportStatus" role="status">Files stay in this browser.</p>
-      </details>
-      <div class="tasklist" id="taskList"></div>
-      <button id="export" type="button" disabled>Export comparison ↓</button>
-    </aside>
     <div class="mainwork">
       <header class="selectionheading">
-        <div><h1 id="selectedTask">Flight replay</h1><p id="scene-note">Loading scene…</p></div>
-        <span id="phase" class="badge">Ready</span>
+        <div><h1 id="selectedTask">Flight Workbench</h1><p id="scene-note" role="status">Loading scene…</p></div>
+        <span id="phase" class="badge">Loading</span>
       </header>
-      <section class="panel transport" aria-label="Mission replay controls">
-        <div class="row replaybar">
-          <button id="alignViews" type="button">Align views</button>
-          <button id="latest" type="button">Latest</button>
-          <button id="previous" type="button" aria-label="Previous move" disabled>←</button>
-          <button class="primary" id="play" type="button" disabled>Play replay</button>
-          <button id="next" type="button" aria-label="Next move" disabled>→</button>
-          <label>Speed <select id="speed"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+      <section class="workspace-tools" aria-label="Scene and flight setup">
+        <div class="row scene-tools">
+          <label class="field scene-picker"><span id="sceneLabel">Scene</span><select id="scene" aria-labelledby="sceneLabel" disabled></select></label>
+          <button type="button" id="showSceneImport" aria-expanded="false" aria-controls="sceneImport">Import scene</button>
+          <span id="scene-source" class="badge">Loading scene</span>
+          <label class="field" id="gridBudget" hidden><span>Move budget</span><select id="budget"><option value="16">16 moves</option><option value="32">32 moves</option><option value="40" selected>40 moves</option><option value="64">64 moves</option><option value="120">120 moves</option></select></label>
+          <button id="gimbalToggle" type="button" aria-pressed="true" hidden>Gimbal</button>
+          <button id="spatialReset" type="button" hidden>Reset flight</button>
         </div>
-        <div class="row timeaxis"><input id="scrubber" type="range" min="0" max="0" value="0" aria-label="Flight timeline" disabled><output id="clock" for="scrubber">0 / 0 moves</output></div>
+        <section class="scene-import panel" id="sceneImport" aria-label="Import a scene model" hidden>
+          <label class="field"><span>Up axis</span><select id="sceneUpAxis"><option value="Y">Y-up (glTF standard)</option><option value="Z">Z-up (legacy meshes)</option></select></label>
+          <label class="field"><span>Scene model (.glb)</span><input id="sceneFile" type="file" accept=".glb,model/gltf-binary"></label>
+          <label class="field"><span>Navigation grid (.json, optional)</span><input id="navigationFile" type="file" accept=".json,application/json"></label>
+          <div class="row"><button id="sample-scene" type="button">Open Inspection Lab</button><button id="clear-scene" type="button" hidden>Clear custom scene</button></div>
+          <p class="controlhint" id="sceneImportStatus" role="status">Files stay in this browser.</p>
+        </section>
+        <section class="panel external-controls" id="externalControls" aria-label="External algorithm setup" hidden>
+          <div class="row external-connection">
+            <div class="field"><span>Local HTTP</span><strong id="spatialApi" role="status">Controller disabled</strong></div>
+            <button class="primary" type="button" id="connectAlgorithm">Enable controller</button>
+            <div class="field" id="bridgeEndpoint" hidden><span>API address</span><code></code></div>
+          </div>
+          <p>To switch strategies, stop the current program and launch the next program against this API.</p>
+          <details id="controllerExample" hidden>
+            <summary>Example commands</summary>
+            <p>Run either command from the repository root.</p>
+            <label class="field"><span>Depth clearance</span><input type="text" readonly spellcheck="false"></label>
+            <label class="field"><span>Panoramic survey</span><input type="text" readonly spellcheck="false" data-policy="examples/survey-strategy.py"></label>
+          </details>
+        </section>
+        <div class="tasklist" id="taskList" hidden></div>
       </section>
       <div class="fourviews" id="fourViews">
         <section class="panel viewpanel routepanel" aria-labelledby="map-heading">
@@ -81,33 +64,75 @@
             <div class="row"><button id="mapZoomIn" type="button" aria-label="Zoom in on map">+</button><button id="mapZoomOut" type="button" aria-label="Zoom out on map">−</button><button id="mapFocus" type="button">Locate drone</button><button id="mapReset" type="button">Fit</button><button type="button" data-fullscreen="mapViewport">Full screen</button></div>
           </div>
           <div class="mapviewport viewport" id="mapViewport"><button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button><canvas id="map" role="img" aria-label="Flight map"></canvas></div>
-          <div class="legend" aria-label="Map legend"><span class="route">Route</span><span class="target">Target</span><span class="camera">Camera heading</span><span id="gridLegend">Shaded floor is observed</span><span id="spatialLegend" hidden>Navigation slice and projected depth hits</span></div>
+          <div class="legend" aria-label="Map legend"><span class="route">Route</span><span class="target">Target</span><span class="camera">Camera heading</span><span id="gridLegend">Shaded floor is observed</span><span id="spatialLegend" class="route" hidden>Body heading</span></div>
         </section>
         <section class="panel viewpanel" aria-labelledby="observed-heading">
           <div class="viewhead">
-            <h2 id="observed-heading"><span class="viewnumber">2</span> Observed map</h2>
-            <div class="row"><label class="followlabel"><input id="splatFollow" type="checkbox" checked>Follow replay</label><button id="splatDrone" type="button">Locate drone</button><button id="splatReset" type="button">Overview</button><button type="button" data-fullscreen="splatViewport">Full screen</button></div>
+            <h2 id="observed-heading"><span class="viewnumber">2</span> Reconstruction</h2>
+            <div class="row">
+              <label class="followlabel"><input id="showObservations" type="checkbox">Observations</label>
+              <label class="followlabel" id="observationFollow" hidden><input id="splatFollow" type="checkbox" checked>Follow flight</label>
+              <label class="followlabel" id="reconstructionCutawayControl" hidden><input id="reconstructionCutaway" type="checkbox">Cutaway</label>
+              <button id="splatDrone" type="button" hidden>Locate drone</button>
+              <button id="splatReset" type="button">Overview</button>
+              <button type="button" data-fullscreen="splatViewport">Full screen</button>
+            </div>
           </div>
-          <div class="inspectviewport viewport" id="splatViewport"><button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button><canvas id="observedView" role="img" aria-label="Accumulated floor observations in 3D"></canvas></div>
-          <p class="controlhint" id="viewerInfo">Accumulated floor observations · drag to orbit · wheel to zoom</p>
+          <div class="inspectviewport viewport" id="splatViewport">
+            <button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button>
+            <canvas id="reconstructionView" role="img" aria-label="External Gaussian reconstruction" hidden></canvas>
+            <canvas id="observedView" role="img" aria-label="Flight observations in 3D" hidden></canvas>
+            <div id="reconstructionEmpty" class="viewport-empty"><strong>No reconstruction at this time</strong><p>Import a Gaussian PLY for this scene or publish one from an external algorithm.</p></div>
+          </div>
+          <div id="reconstructionTools" class="row reconstruction-tools">
+            <label class="field"><span>Gaussian PLY at current time</span><input type="file" id="reconstructionFile" accept=".ply,application/octet-stream"></label>
+            <label class="field"><span>Up axis</span><select id="reconstructionAxis"><option value="Y">Y-up</option><option value="Z">Z-up</option></select></label>
+            <button id="clearReconstruction" type="button" hidden>Clear imported PLY</button>
+          </div>
+          <p class="controlhint" id="reconstructionStatus" role="status"></p>
+          <p class="controlhint" id="viewerInfo" hidden>Flight observations · drag to orbit · wheel to zoom</p>
         </section>
-        <section class="panel viewpanel" aria-labelledby="camera-heading">
+        <section class="panel viewpanel camera-panel" aria-labelledby="camera-heading">
           <div class="viewhead">
             <h2 id="camera-heading"><span class="viewnumber">3</span> Drone camera</h2>
             <div class="row"><label class="followlabel"><input id="cameraCandidates" type="checkbox" checked>Target marker</label><button type="button" data-fullscreen="cameraViewport">Full screen</button></div>
           </div>
-          <div class="cameraimage viewport" id="cameraViewport"><button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button><canvas id="cameraViewer" role="img" aria-label="First-person drone camera"></canvas><span class="crosshair" aria-hidden="true"></span><span id="cameraHeading" class="camera-heading"></span></div>
+          <div class="cameraimage viewport" id="cameraViewport">
+            <button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button>
+            <canvas id="cameraViewer" role="img" aria-label="First-person drone camera"></canvas>
+            <span class="crosshair" aria-hidden="true"></span><span id="cameraHeading" class="camera-heading"></span>
+            <p id="spatialKeys" class="camera-keys" hidden></p>
+          </div>
           <p class="controlhint" id="frameTime">Perspective camera along the replay route</p>
+          <div class="row cockpit-controls" id="spatialControls" hidden>
+            <button class="primary" type="button" id="spatialKeyboard" aria-controls="cameraViewer">Focus flight controls</button>
+            <button id="spatialDemo" type="button">Demo flight</button>
+          </div>
+          <p class="controlhint" id="spatialStatus" role="status"></p>
         </section>
         <section class="panel viewpanel" aria-labelledby="scene-heading">
           <div class="viewhead">
-            <h2 id="scene-heading"><span class="viewnumber">4</span> Scene overview</h2>
+            <h2 id="scene-heading"><span class="viewnumber">4</span> Ground truth</h2>
             <div class="row"><label id="cutawayControl" class="followlabel" hidden><input id="sceneCutaway" type="checkbox" checked>Cutaway</label><label class="followlabel"><input id="sceneFollow" type="checkbox">Follow replay</label><button id="sceneDrone" type="button">Locate drone</button><button id="sceneReset" type="button">Overview</button><button type="button" data-fullscreen="sceneViewport">Full screen</button></div>
           </div>
-          <div class="inspectviewport viewport" id="sceneViewport"><button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button><canvas id="sceneViewer" role="img" aria-label="Complete synthetic scene and drone route"></canvas></div>
-          <p class="controlhint" id="sceneInfo">Complete scene geometry · drag to orbit · wheel to zoom</p>
+          <div class="inspectviewport viewport" id="sceneViewport"><button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button><canvas id="sceneViewer" role="img" aria-label="Ground-truth scene geometry and drone route"></canvas></div>
+          <p class="controlhint" id="sceneInfo">Source scene geometry and recorded route · drag to orbit</p>
         </section>
       </div>
+      <section class="panel transport" aria-label="Shared flight timeline">
+        <div class="row replaybar">
+          <button id="previous" type="button" aria-label="Previous viewpoint" disabled>←</button>
+          <button class="primary" id="play" type="button" disabled>Play replay</button>
+          <button id="next" type="button" aria-label="Next viewpoint" disabled>→</button>
+          <button id="latest" type="button" disabled>Return to live</button>
+          <label>Speed <select id="speed"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+          <button id="alignViews" type="button">Align views</button>
+          <button id="openReplay" type="button" aria-controls="spatialLoad" hidden>Open replay</button>
+          <input type="file" id="spatialLoad" accept=".json,application/json" aria-label="Open a flight replay" hidden>
+          <button id="export" type="button" disabled>Export replay</button>
+        </div>
+        <div class="row timeaxis"><input id="scrubber" type="range" min="0" max="0" value="0" aria-label="Flight timeline" disabled><output id="clock" for="scrubber">0 / 0 s</output></div>
+      </section>
       <section class="panel" id="qualityDetails" aria-labelledby="metrics-heading">
         <div class="viewhead"><h2 id="metrics-heading">Coverage over time</h2><div class="legend"><span class="route">Strategy A</span><span class="target">Strategy B</span></div></div>
         <div class="tablewrap"><table><thead><tr><th scope="col">Strategy</th><th scope="col">Observed</th><th scope="col">Distance</th><th scope="col">Waypoints reached</th><th scope="col">Cells expanded</th></tr></thead><tbody id="metrics"></tbody></table></div>

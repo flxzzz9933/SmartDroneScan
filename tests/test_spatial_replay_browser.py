@@ -35,12 +35,16 @@ class SpatialReplayBrowserTests(unittest.TestCase):
                     ])
                     try:
                         page = browser.new_page(viewport={'width': 1280, 'height': 800})
-                        page.goto(url + '?mode=spatial')
-                        expect(page.locator('#spatialApi')).to_have_text('Local model API connected', timeout=15000)
+                        page.goto(url + '?mode=external')
+                        page.locator('#connectAlgorithm').click(timeout=15000)
+                        expect(page.locator('#spatialApi')).to_have_text('Bridge ready · waiting for strategy', timeout=15000)
+                        page.locator('#showObservations').check()
                         state = request('state')
+                        attached = request('strategy/attach', {'runId': state['runId'], 'name': 'Replay regression'})
                         position = state['pose']['position']
                         request('commands', {
                             'runId': state['runId'], 'observationId': state['observationId'],
+                            'strategyId': attached['id'], 'strategyToken': attached['strategyToken'],
                             'position': {'x': position['x'] + .52, 'y': position['y'] + .12, 'z': position['z'] + .15},
                             'bodyYaw': state['pose']['bodyYaw'], 'cameraYaw': .21, 'cameraPitch': -.14,
                         })
@@ -66,7 +70,7 @@ class SpatialReplayBrowserTests(unittest.TestCase):
                         self.assertAlmostEqual(float(slider.input_value()), float(end), places=9)
                         expect(readout).to_contain_text('2 viewpoints')
 
-                        page.locator('#flightMode').select_option('grid')
+                        page.locator('[data-flight-mode="grid"]').click()
                         expect(slider).to_have_attribute('step', '1')
                     finally:
                         browser.close()

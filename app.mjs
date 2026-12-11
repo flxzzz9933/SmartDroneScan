@@ -4,7 +4,7 @@ import { SpatialWorkbench } from "./spatial-workbench.mjs";
 
 const byId = (id) => document.getElementById(id);
 const scene = byId("scene");
-const flightMode = byId("flightMode");
+const modeButtons = [...document.querySelectorAll("[data-flight-mode]")];
 const budget = byId("budget");
 const scrubber = byId("scrubber");
 const play = byId("play");
@@ -15,6 +15,7 @@ const chart = byId("coverage-chart");
 const map = byId("map");
 const camera = byId("cameraViewer");
 const observed = byId("observedView");
+const reconstructionCanvas = byId("reconstructionView");
 const overview = byId("sceneViewer");
 const targetMarker = byId("cameraCandidates");
 const sceneFile = byId("sceneFile");
@@ -38,8 +39,14 @@ const mapView = { zoom: 1, follow: false, center: null, panX: 0, panY: 0 };
 const viewDefaults = { angle: -.56, zoom: 1, center: null };
 const observedView = { ...viewDefaults, follow: true };
 const overviewView = { ...viewDefaults, follow: false };
-const spatial = new SpatialWorkbench({ canvases: meshCanvases, map, mapView, observedView, overviewView, targetMarker, cutaway });
-flightMode.value = new URLSearchParams(location.search).get("mode") === "grid" ? "grid" : "spatial";
+const reconstructionDefaults = { ...viewDefaults, pitch: .29 };
+const reconstructionOrbit = { ...reconstructionDefaults };
+const reconstructionCutaway = byId("reconstructionCutaway");
+const initialMode = new URLSearchParams(location.search).get("mode");
+let mode = ["external", "grid"].includes(initialMode) ? initialMode : "spatial";
+const spatial = new SpatialWorkbench({
+  canvases: meshCanvases, map, mapView, observedView, overviewView, targetMarker, cutaway, onFrame: updateReconstruction,
+});
 const states = { complete: "Full coverage", budget: "Budget reached", stalled: "No useful viewpoint" };
 
 let runs = [];
@@ -60,6 +67,78 @@ let catalog = [];
 let defaultDatasetId = null;
 let savedBrowserFile = null;
 let selectedScene = "studio";
+let reconstructionFrame = null;
+let importedReconstruction = null;
+let activeReconstruction = null;
+let reconstructionRenderer = null;
+let reconstructionLoading = false;
+let reconstructionCount = 0;
+
+function showReconstruction() {
+  const observation = byId("showObservations").checked;
+  observed.hidden = !observation;
+  for (const id of ["observationFollow", "splatDrone", "viewerInfo"]) byId(id).hidden = !observation;
+  const loaded = Boolean(reconstructionCount && !reconstructionLoading);
+  reconstructionCanvas.hidden = observation || !loaded;
+  byId("reconstructionCutawayControl").hidden = observation || !loaded;
+  byId("reconstructionEmpty").hidden = observation || loaded;
+  byId("reconstructionEmpty").firstElementChild.textContent =
+    reconstructionLoading ? "Loading Gaussian reconstruction…" : "No reconstruction at this time";
+  byId("reconstructionEmpty").lastElementChild.textContent = mode === "grid"
+    ? "Open Free flight or External algorithm to view Gaussian reconstructions."
+    : "Import a Gaussian PLY for this scene or publish one from an external algorithm.";
+  byId("reconstructionTools").hidden = mode === "grid" || observation;
+  byId("reconstructionStatus").hidden = mode === "grid" || observation;
+  byId("clearReconstruction").hidden = !importedReconstruction;
+  if (!reconstructionCanvas.hidden) reconstructionRenderer.draw({ ...reconstructionOrbit, cutaway: reconstructionCutaway.checked });
+}
+
+async function updateReconstruction(frame) {
+  reconstructionFrame = frame;
+  if (importedReconstruction && importedReconstruction.runId !== frame?.runId) importedReconstruction = null;
+  const local = importedReconstruction?.timeSeconds <= frame?.time ? importedReconstruction : null;
+  const published = frame?.reconstructions
+    .filter(({ timeSeconds }) => timeSeconds <= frame.time + 1e-6)
+    .sort((a, b) => b.timeSeconds - a.timeSeconds)[0];
+  const candidate = local ?? published;
+  const id = candidate && `${frame.runId}/${candidate.id}`;
+  if (id === activeReconstruction?.id || (!candidate && !activeReconstruction)) return;
+  const request = candidate ? { id } : null;
+  activeReconstruction = request;
+  reconstructionCount = 0;
+  const status = byId("reconstructionStatus");
+  status.textContent = "";
+  status.removeAttribute("data-error");
+  if (!candidate) {
+    reconstructionLoading = false;
+    reconstructionRenderer?.clear();
+    showReconstruction();
+    return;
+  }
+  reconstructionLoading = true;
+  showReconstruction();
+  try {
+    const { GaussianReconstructionView } = await import("./gaussian-reconstruction.mjs");
+    if (request !== activeReconstruction) return;
+    reconstructionRenderer ??= new GaussianReconstructionView(reconstructionCanvas);
+    const source = candidate.file ?? new URL(candidate.url, location.href);
+    if (source instanceof URL && source.origin !== location.origin) throw new Error("Use a reconstruction published by this workbench.");
+    const { count } = await reconstructionRenderer.load(source, { upAxis: candidate.upAxis });
+    if (request !== activeReconstruction) return;
+    reconstructionCount = count;
+    const timestamp = `${candidate.file ? "assigned" : "captured"} at ${candidate.timeSeconds.toFixed(2)} s`;
+    status.textContent = `${candidate.file ? "Imported " : ""}${candidate.label} · ${count.toLocaleString("en")} Gaussians · ${timestamp}`;
+  } catch (error) {
+    if (request !== activeReconstruction) return;
+    status.textContent = error.message;
+    status.dataset.error = "";
+  } finally {
+    if (request === activeReconstruction) {
+      reconstructionLoading = false;
+      showReconstruction();
+    }
+  }
+}
 
 function activeMesh() {
   return imported?.selection === selectedScene ? imported : null;
@@ -165,8 +244,7 @@ function updateReadout() {
     ? states[selected.termination] : current.step === 0 ? "Ready" : "Move " + current.step;
   const move = cursor > current.step ? "Ended at move " + current.step : "Move " + current.step;
   byId("frameTime").textContent = move + " · perspective camera at grid position " + current.position.x + ", " + current.position.y;
-  byId("viewerInfo").textContent = number.format(current.observed.length) + (activeMesh()
-    ? " observed cells · source mesh clipped to observed footprint" : " observed cells · drag to orbit · wheel to zoom");
+  byId("viewerInfo").textContent = number.format(current.observed.length) + " observed grid cells · drag to orbit";
   byId("sceneInfo").textContent = activeMesh() ? "Source mesh · drag to orbit · wheel to zoom" : "Complete scene geometry · drag to orbit · wheel to zoom";
   scrubber.value = cursor;
   scrubber.setAttribute("aria-valuetext", "Move " + cursor + " of " + lastMove);
@@ -295,13 +373,27 @@ function runComparison(reset) {
   pause();
   const note = byId("scene-note");
   note.removeAttribute("data-error");
-  if (flightMode.value === "spatial") {
+  const grid = mode === "grid";
+  byId("gridBudget").hidden = byId("taskList").hidden = byId("qualityDetails").hidden = !grid;
+  showReconstruction();
+  if (!grid) {
+    runs = [];
     const mesh = activeMesh();
     const layout = mesh?.navigation.scene ?? SCENES.find(({ id }) => id === selectedScene);
-    spatial.open({ mesh, layout });
+    const controlMode = mode === "external" ? "external" : "manual";
+    if (spatial.active && spatial.layout === layout && spatial.mesh === mesh) {
+      spatial.setControlMode(controlMode);
+    } else {
+      spatial.setControlMode(controlMode);
+      updateReconstruction(null);
+      byId("spatialLegend").hidden = true;
+      for (const control of [play, scrubber, previous, next, byId("latest"), byId("export")]) control.disabled = true;
+      spatial.open({ mesh, layout });
+    }
     return;
   }
   spatial.close();
+  updateReconstruction(null);
   try {
     const steps = Number(budget.value);
     const mesh = activeMesh();
@@ -320,7 +412,10 @@ function runComparison(reset) {
     scrubber.step = 1;
     delete camera.dataset.position;
     delete camera.dataset.pitch;
+    delete camera.dataset.bodyYaw;
     scrubber.disabled = play.disabled = lastMove === 0;
+    byId("latest").disabled = lastMove === 0;
+    byId("latest").textContent = "Last move";
     byId("export").disabled = false;
     note.textContent = mesh ? source + " · " + (mesh.fromSidecar ? "Navigation grid from JSON" : "Navigation grid derived from the source mesh") : runs[0].scene.description;
     moveTo(reset ? 0 : cursor);
@@ -333,6 +428,8 @@ function runComparison(reset) {
 function setImportBusy(busy) {
   importBusy = busy;
   byId("sceneImport").setAttribute("aria-busy", String(busy));
+  spatial.setSceneLoading(busy);
+  for (const button of modeButtons) button.disabled = busy;
   for (const control of [scene, sceneFile, navigationFile, upAxis, sampleButton, clearScene]) control.disabled = busy;
 }
 
@@ -377,7 +474,11 @@ async function importScene(getFile, { sample = false, dataset = null, restore = 
     const metadata = dataset ? { id: dataset.id, name: dataset.name } : { id: importedId, name };
     const axis = dataset?.upAxis ?? restore?.axis ?? upAxis.value;
     model = await library.loadSceneModel(file, axis);
-    const sidecar = dataset ? dataset.navigationUrl : restore ? restore.sidecar : navigationFile.files[0];
+    let sidecar = dataset?.navigationUrl;
+    if (!dataset) {
+      const previousSidecar = savedBrowserFile?.file === file ? savedBrowserFile.sidecar : null;
+      sidecar = restore ? restore.sidecar : navigationFile.files[0] ?? previousSidecar;
+    }
     updateStatus(sidecar ? "Checking the navigation grid…" : "Finding a navigable floor…");
     await new Promise((resolve) => setTimeout(resolve, 0));
     if (sidecar?.size > 1024 * 1024) throw new Error("Choose a navigation JSON below 1 MiB.");
@@ -392,6 +493,10 @@ async function importScene(getFile, { sample = false, dataset = null, restore = 
     const source = dataset?.dataset ?? (sample || restore?.sample ? "Bundled GLB sample" : "Browser GLB file");
     imported = { navigation, views, triangles, selection: selectedScene, source, fromSidecar: Boolean(sidecar) };
     if (!dataset) savedBrowserFile = { file, name, axis, sidecar, sample: sample || restore?.sample };
+    if (dataset) {
+      candidateFile = null;
+      sceneFile.value = navigationFile.value = "";
+    }
     populateScenes();
     resetScenePresentation();
     runComparison(true);
@@ -428,7 +533,7 @@ async function loadDataset(entry) {
 async function openInitialScene() {
   if (!catalogEndpoint) {
     scene.disabled = false;
-    if (flightMode.value === "spatial" && await loadSample()) return;
+    if (mode !== "grid" && await loadSample()) return;
     runComparison(true);
     return;
   }
@@ -465,6 +570,7 @@ async function openInitialScene() {
 function resetScenePresentation() {
   Object.assign(mapView, { zoom: 1, follow: false, center: null, panX: 0, panY: 0 });
   for (const view of [observedView, overviewView]) Object.assign(view, viewDefaults);
+  Object.assign(reconstructionOrbit, reconstructionDefaults);
 }
 
 function setFollow(view, toggle, follow) {
@@ -553,11 +659,26 @@ function bindOrbit(canvas, view, prefix) {
 }
 
 prepareControls();
-flightMode.addEventListener("change", () => {
-  const url = new URL(location.href);
-  url.searchParams.set("mode", flightMode.value);
-  window.history.replaceState(null, "", url);
-  runComparison(true);
+function updateModeButtons() {
+  for (const button of modeButtons) button.setAttribute("aria-pressed", String(button.dataset.flightMode === mode));
+}
+updateModeButtons();
+for (const button of modeButtons) {
+  button.addEventListener("click", () => {
+    if (button.dataset.flightMode === mode) return;
+    mode = button.dataset.flightMode;
+    updateModeButtons();
+    const url = new URL(location.href);
+    url.searchParams.set("mode", mode);
+    window.history.replaceState(null, "", url);
+    runComparison(true);
+  });
+}
+byId("showSceneImport").addEventListener("click", (event) => {
+  const panel = byId("sceneImport");
+  panel.hidden = !panel.hidden;
+  event.currentTarget.setAttribute("aria-expanded", String(!panel.hidden));
+  if (!panel.hidden) upAxis.focus();
 });
 scene.addEventListener("change", () => {
   const requested = scene.value;
@@ -572,6 +693,13 @@ scene.addEventListener("change", () => {
     return;
   }
   selectedScene = requested;
+  if (requested === importedId && savedBrowserFile) {
+    candidateFile = savedBrowserFile.file;
+    upAxis.value = savedBrowserFile.axis;
+  } else {
+    candidateFile = null;
+    sceneFile.value = navigationFile.value = "";
+  }
   resetScenePresentation();
   runComparison(true);
 });
@@ -646,6 +774,32 @@ scrubber.addEventListener("input", () => {
 });
 targetMarker.addEventListener("change", render);
 cutaway.addEventListener("change", render);
+byId("showObservations").addEventListener("change", () => {
+  showReconstruction();
+  render();
+});
+reconstructionCutaway.addEventListener("change", showReconstruction);
+byId("reconstructionFile").addEventListener("change", ({ target }) => {
+  const [file] = target.files;
+  target.value = "";
+  if (!file || !reconstructionFrame) return;
+  importedReconstruction = {
+    file, id: "file-" + performance.now(), runId: reconstructionFrame.runId, label: file.name,
+    timeSeconds: reconstructionFrame.time, upAxis: byId("reconstructionAxis").value,
+  };
+  updateReconstruction(reconstructionFrame);
+});
+byId("reconstructionAxis").addEventListener("change", ({ target }) => {
+  if (!importedReconstruction) return;
+  importedReconstruction.upAxis = target.value;
+  importedReconstruction.id = "file-" + performance.now();
+  updateReconstruction(reconstructionFrame);
+});
+byId("clearReconstruction").addEventListener("click", () => {
+  importedReconstruction = null;
+  updateReconstruction(reconstructionFrame);
+  byId("reconstructionFile").focus();
+});
 
 byId("mapReset").addEventListener("click", fitMap);
 byId("mapFocus").addEventListener("click", () => { followMap(); render(); });
@@ -663,6 +817,19 @@ bindViewport(map, {
 });
 bindOrbit(observed, observedView, "splat");
 bindOrbit(overview, overviewView, "scene");
+bindViewport(reconstructionCanvas, {
+  drag(dx, dy) {
+    reconstructionOrbit.angle -= dx * .011;
+    reconstructionOrbit.pitch = Math.max(-1.35, Math.min(1.35, reconstructionOrbit.pitch + dy * .008));
+    showReconstruction();
+  },
+  wheel(delta) { zoom(reconstructionOrbit, delta < 0 ? 1.14 : .88); showReconstruction(); },
+  reset() { Object.assign(reconstructionOrbit, reconstructionDefaults); showReconstruction(); },
+});
+byId("splatReset").addEventListener("click", () => {
+  Object.assign(reconstructionOrbit, reconstructionDefaults);
+  showReconstruction();
+});
 byId("alignViews").addEventListener("click", () => {
   followMap();
   for (const [view, toggle] of [[observedView, byId("splatFollow")], [overviewView, byId("sceneFollow")]]) {
@@ -679,6 +846,7 @@ for (const button of document.querySelectorAll("[data-fullscreen]")) {
     byId(button.dataset.fullscreen).requestFullscreen().catch((error) => {
       byId("scene-note").textContent = error.message;
     });
+    if (button.dataset.fullscreen === "cameraViewport" && spatial.canPilot) camera.focus({ preventScroll: true });
   });
 }
 for (const button of document.querySelectorAll("[data-exitfullscreen]")) {
@@ -699,6 +867,6 @@ byId("export").addEventListener("click", () => {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 });
-const resize = new ResizeObserver(() => { render(); drawChart(); });
-for (const canvas of [map, camera, observed, overview, chart]) resize.observe(canvas);
+const resize = new ResizeObserver(() => { render(); drawChart(); showReconstruction(); });
+for (const canvas of [map, camera, observed, reconstructionCanvas, overview, chart]) resize.observe(canvas);
 openInitialScene();
