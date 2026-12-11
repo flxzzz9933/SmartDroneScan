@@ -37,6 +37,7 @@ small { color: var(--muted); }
 .appnav nav a[aria-current="page"] { background: #224138; color: var(--mint); }
 .badge { color: var(--mint); background: #1b302e; border: 1px solid #34564e; border-radius: 20px; padding: 2px 9px; font-size: 11px; white-space: nowrap; }
 .appnav .badge { margin-left: auto; }
+#scene-source { max-width: 40vw; overflow: hidden; text-overflow: ellipsis; }
 .workbench-shell { display: grid; grid-template-columns: 244px minmax(0, 1fr); gap: 16px; max-width: 2200px; margin: auto; padding: 14px 16px 24px; }
 .mainwork { min-width: 0; }
 .taskrail {

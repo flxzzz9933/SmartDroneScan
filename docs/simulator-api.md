@@ -74,6 +74,21 @@ To use a precomputed grid, select a JSON file alongside the GLB. The `transform`
 }
 ```
 
+## Serve a dataset catalog
+
+Start `serve_workbench.py --manifest /path/to/scenes.json` and open its loopback address. The server publishes available scenes and relative URLs at `/api/scenes`. The browser fetches the selected GLB and runs the same strategy comparison as it does for an imported file.
+
+| Catalog field | Purpose |
+| --- | --- |
+| `schema` | `smartdronescan-dataset-v1` for your own manifest. The original SmartDroneScan manifest uses `schemaVersion: 1`. |
+| `dataset`, `upAxis`, `defaultScene` | Optional dataset label, default Y- or Z-up orientation, and scene to open first. |
+| `scenes[].id`, `scenes[].mesh` | Stable scene ID and path to its GLB. Legacy entries use `visualGlb`. |
+| `scenes[].name`, `scenes[].upAxis` | Optional displayed name and up axis for this scene. |
+| `scenes[].navigation` | Optional path to a `smartdronescan-navigation-v1` grid JSON for the same model. |
+| `scenes[].navigationOptions` | Optional `floorY`, `cellSize`, `flightHeight`, or `cameraRange` for a grid derived from the GLB. |
+
+Relative paths resolve against the manifest's directory first, then the configured asset roots. The server restricts reads to the manifest's directory by default. When using the original `simulator_app/web/scenes.json`, the original project directory is the default root. The repeatable `--asset-root` option sets the roots explicitly. Legacy Habitat navigation files remain available in the original workbench. The browser simulator derives its navigation from the visual model or reads the grid described above.
+
 ## Add an algorithm
 
 Pass your adapters to `simulate(options, { viewPolicies, routePlanners })` and select either a built-in ID or an adapter ID in `options`. Each optional array contains records with a unique `id`, a `name`, a `description`, and one synchronous callback. Each ID must be distinct within its algorithm category, including the built-in IDs. These adapters apply to the API call. The browser comparison uses the built-in catalogs.

@@ -1,0 +1,303 @@
+"""Serve the workbench and an optional local scene catalog on IPv4 loopback."""
+
+import argparse
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+from urllib.parse import urlsplit
+
+
+WORKBENCH = Path(__file__).resolve().parent
+DATASET_SCHEMA = 'smartdronescan-dataset-v1'
+CATALOG_SCHEMA = 'smartdronescan-scene-library-v1'
+MAX_GLB_BYTES = 160 * 1024 * 1024
+MAX_MANIFEST_BYTES = 8 * 1024 * 1024
+MAX_NAVIGATION_BYTES = 1024 * 1024
+SCENE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\Z')
+UNSUPPORTED_GLB_EXTENSIONS = {'KHR_draco_mesh_compression', 'EXT_meshopt_compression', 'KHR_texture_basisu'}
+CATALOG_META = b'<meta name="smartdronescan-scene-library" content="">'
+STATIC_FILES = {
+    '/': ('index.html', 'text/html; charset=utf-8'),
+    '/index.html': ('index.html', 'text/html; charset=utf-8'),
+    '/styles.css': ('styles.css', 'text/css; charset=utf-8'),
+    **{f'/{name}.mjs': (f'{name}.mjs', 'text/javascript; charset=utf-8') for name in (
+        'app', 'simulator', 'scene-model', 'scene-navigation', 'view-renderers',
+    )},
+    **{f'/vendor/{name}.js': (f'vendor/{name}.js', 'text/javascript; charset=utf-8') for name in (
+        'three.module', 'GLTFLoader', 'BufferGeometryUtils',
+    )},
+    '/vendor/LICENSE': ('vendor/LICENSE', 'text/plain; charset=utf-8'),
+    '/examples/inspection-lab.glb': ('examples/inspection-lab.glb', 'model/gltf-binary'),
+}
+
+
+@dataclass(frozen=True)
+class SceneAsset:
+    id: str
+    name: str
+    dataset: str
+    up_axis: str
+    model: Path
+    navigation: Path | None
+    navigation_options: dict
+
+    def entry(self):
+        model_url = f'./api/scenes/{self.id}/model.glb'
+        return {
+            'id': self.id,
+            'name': self.name,
+            'dataset': self.dataset,
+            'upAxis': self.up_axis,
+            'modelUrl': model_url,
+            'sizeBytes': self.model.stat().st_size,
+            **({'navigationUrl': f'./api/scenes/{self.id}/navigation.json'} if self.navigation else {}),
+            **({'navigationOptions': self.navigation_options} if self.navigation_options else {}),
+        }
+
+
+@dataclass(frozen=True)
+class SceneCatalog:
+    scenes: tuple = ()
+    default_scene: str | None = None
+
+    def response(self):
+        return {
+            'schema': CATALOG_SCHEMA,
+            'defaultScene': self.default_scene,
+            'scenes': [scene.entry() for scene in self.scenes],
+        }
+
+    def asset_routes(self):
+        routes = {}
+        for scene in self.scenes:
+            prefix = f'/api/scenes/{scene.id}'
+            routes[f'{prefix}/model.glb'] = (scene.model, 'model/gltf-binary')
+            if scene.navigation:
+                routes[f'{prefix}/navigation.json'] = (scene.navigation, 'application/json; charset=utf-8')
+        return routes
+
+
+def readable_label(value, field):
+    if not isinstance(value, str) or not value.strip() or len(value) > 200:
+        raise ValueError(f'{field} must be a nonempty label of at most 200 characters.')
+    return value.strip()
+
+
+def glb_up_axis(value):
+    if value not in ('Y', '+Y', 'Z', '+Z'):
+        raise ValueError('upAxis / visualSourceUp must be Y or Z, optionally prefixed with +.')
+    return value[-1]
+
+
+def local_asset(value, manifest, roots, suffix, byte_limit):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f'Each scene needs a local {suffix} path.')
+    raw = Path(value)
+    if raw.suffix.casefold() != suffix:
+        raise ValueError(f'Asset must have the {suffix} extension.')
+    candidates = [raw] if raw.is_absolute() else [base / raw for base in (manifest.parent, *roots)]
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve(strict=True)
+            if any(resolved.is_relative_to(root) for root in roots) and resolved.is_file():
+                if resolved.stat().st_size > byte_limit:
+                    raise ValueError(f'Asset exceeds the {byte_limit // (1024 * 1024)} MiB size limit.')
+                return resolved
+        except OSError:
+            continue
+    raise FileNotFoundError(f'Asset is missing or outside the configured dataset roots ({suffix}).')
+
+
+def inspect_local_glb(path):
+    with path.open('rb') as stream:
+        header = stream.read(20)
+        if len(header) != 20:
+            raise ValueError('Incomplete GLB header.')
+        magic, version, total, size, chunk = struct.unpack('<4sIII4s', header)
+        if magic != b'glTF' or version != 2 or total != path.stat().st_size or chunk != b'JSON':
+            raise ValueError('Expected a valid glTF 2.0 binary GLB.')
+        if size < 2 or size % 4 or size > min(total - 20, MAX_MANIFEST_BYTES):
+            raise ValueError('GLB JSON chunk is incomplete or above 8 MiB.')
+        document = json.loads(stream.read(size))
+    if document.get('asset', {}).get('version') != '2.0':
+        raise ValueError('Expected a glTF 2.0 asset.')
+    for asset in [*document.get('buffers', []), *document.get('images', [])]:
+        uri = asset.get('uri')
+        if uri is not None and (not isinstance(uri, str) or not uri.startswith('data:')):
+            raise ValueError('Geometry and textures must be embedded in the GLB.')
+    used_extensions = set(document.get('extensionsRequired', [])) | set(document.get('extensionsUsed', []))
+    if unsupported := used_extensions & UNSUPPORTED_GLB_EXTENSIONS:
+        raise ValueError(f'GLB compression needs a decoder: {", ".join(sorted(unsupported))}.')
+
+
+def navigation_options(raw):
+    fields = {'cellSize', 'flightHeight', 'cameraRange', 'floorY'}
+    if not isinstance(raw, dict) or raw.keys() - fields:
+        raise ValueError('navigationOptions accepts cellSize, flightHeight, cameraRange, and floorY.')
+    for key, value in raw.items():
+        if type(value) not in (int, float) or not math.isfinite(value) or (key != 'floorY' and value <= 0):
+            raise ValueError(f'Invalid navigationOptions value for {key}.')
+        if key == 'cameraRange' and value > 16:
+            raise ValueError('cameraRange must be at most 16 grid cells.')
+    return raw
+
+
+def load_catalog(manifest, asset_roots=(), default_scene=None):
+    manifest = Path(manifest).resolve(strict=True)
+    if manifest.stat().st_size > MAX_MANIFEST_BYTES:
+        raise ValueError('The dataset manifest exceeds 8 MiB.')
+    document = json.loads(manifest.read_text(encoding='utf-8-sig'))
+    if not isinstance(document, dict) or not isinstance(document.get('scenes'), list):
+        raise ValueError('The dataset manifest needs a scenes array.')
+    legacy = document.get('schemaVersion') == 1 and document.get('schema') is None
+    if not legacy and document.get('schema') != DATASET_SCHEMA:
+        raise ValueError(f'Use {DATASET_SCHEMA} or the original schemaVersion: 1 manifest.')
+    fallback_root = manifest.parent
+    if legacy and fallback_root.name == 'web' and fallback_root.parent.name == 'simulator_app':
+        fallback_root = fallback_root.parent.parent
+    roots = tuple(Path(root).resolve(strict=True) for root in (asset_roots or (fallback_root,)))
+    if any(not root.is_dir() for root in roots):
+        raise ValueError('Each asset root must be a directory.')
+
+    default_axis = document.get('visualSourceUp', 'Y') if legacy else document.get('upAxis', 'Y')
+    scenes = []
+    seen = set()
+    for record in document['scenes']:
+        if not isinstance(record, dict) or not isinstance(record.get('id'), str) or not SCENE_ID.fullmatch(record['id']):
+            raise ValueError('Scene IDs must be 1–80 ASCII letters, digits, dots, underscores, or dashes, starting with a letter or digit.')
+        scene_id = record['id']
+        if scene_id in seen:
+            raise ValueError(f'Duplicate scene ID: {scene_id}.')
+        seen.add(scene_id)
+        try:
+            model = local_asset(record.get('visualGlb' if legacy else 'mesh'), manifest, roots, '.glb', MAX_GLB_BYTES)
+            inspect_local_glb(model)
+            nav_file = record.get('navigation')
+            navigation = local_asset(nav_file, manifest, roots, '.json', MAX_NAVIGATION_BYTES) if nav_file else None
+            name = readable_label(record.get('label' if legacy else 'name', scene_id), 'Scene name')
+            dataset = readable_label(record.get('dataset', document.get('dataset', name.split()[0] if legacy else 'Local dataset')), 'Dataset')
+            up = glb_up_axis(record.get('visualSourceUp' if legacy else 'upAxis', default_axis))
+            options = navigation_options(record.get('navigationOptions', {}))
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            if legacy:
+                continue
+            raise ValueError(f'{scene_id}: {error}') from error
+        scenes.append(SceneAsset(scene_id, name, dataset, up, model, navigation, options))
+
+    ids = {scene.id for scene in scenes}
+    if not scenes:
+        raise ValueError('The manifest contains no readable, supported GLB scenes under the dataset roots.')
+    chosen = default_scene or document.get('defaultScene')
+    if chosen is not None and (not isinstance(chosen, str) or chosen not in ids):
+        raise ValueError(f'Default scene is unavailable: {chosen}.')
+    chosen = chosen or ('replica-office_1' if 'replica-office_1' in ids else scenes[0].id)
+    return SceneCatalog(tuple(scenes), chosen)
+
+
+class WorkbenchServer(ThreadingHTTPServer):
+    def __init__(self, port, catalog):
+        self.catalog_json = json.dumps(catalog.response(), ensure_ascii=False).encode('utf-8')
+        self.assets = catalog.asset_routes()
+        self.index = (WORKBENCH / 'index.html').read_bytes()
+        if catalog.scenes:
+            if CATALOG_META not in self.index:
+                raise ValueError('Could not find the scene-library marker in index.html.')
+            self.index = self.index.replace(CATALOG_META, b'<meta name="smartdronescan-scene-library" content="./api/scenes">', 1)
+        super().__init__(('127.0.0.1', port), WorkbenchHandler)
+
+
+class WorkbenchHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.serve(include_body=True)
+
+    def do_HEAD(self):
+        self.serve(include_body=False)
+
+    def serve(self, include_body):
+        port = self.server.server_port
+        if self.headers.get('Host') not in {'127.0.0.1', 'localhost', f'127.0.0.1:{port}', f'localhost:{port}'}:
+            self.send_error(403, 'Use the loopback address shown in the console.')
+            return
+        try:
+            path = urlsplit(self.path).path
+        except ValueError:
+            self.send_error(400, 'Invalid request path.')
+            return
+        if path.startswith('/api/') and self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'}:
+            self.send_error(403, 'Scene files are available to this workbench origin only.')
+            return
+        if path in ('/', '/index.html'):
+            self.send_bytes(self.server.index, 'text/html; charset=utf-8', include_body)
+        elif path == '/api/scenes':
+            self.send_bytes(self.server.catalog_json, 'application/json; charset=utf-8', include_body)
+        elif path in self.server.assets:
+            self.send_asset(*self.server.assets[path], include_body)
+        elif path in STATIC_FILES:
+            filename, content_type = STATIC_FILES[path]
+            self.send_asset(WORKBENCH / filename, content_type, include_body)
+        else:
+            self.send_error(404, 'File not found.')
+
+    def send_asset(self, filename, content_type, include_body):
+        try:
+            # A catalog entry is tied to the file validated at launch, never to a URL-supplied path.
+            if filename.resolve(strict=True) != filename:
+                raise FileNotFoundError()
+            source = filename.open('rb')
+        except OSError:
+            self.send_error(404, 'File is no longer available.')
+            return
+        with source:
+            self.send_file_headers(content_type, os.fstat(source.fileno()).st_size)
+            if include_body:
+                try:
+                    shutil.copyfileobj(source, self.wfile, length=1024 * 1024)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
+
+    def send_bytes(self, payload, content_type, include_body):
+        self.send_file_headers(content_type, len(payload))
+        if include_body:
+            self.wfile.write(payload)
+
+    def send_file_headers(self, content_type, size):
+        self.send_response(200)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(size))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.end_headers()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--port', type=int, default=8000)
+    parser.add_argument('--manifest', type=Path, help='Original scenes.json or smartdronescan-dataset-v1 manifest.')
+    parser.add_argument('--asset-root', type=Path, action='append', help='Authorized directory for local assets. May be repeated.')
+    parser.add_argument('--default-scene', help='Scene ID to open on startup.')
+    args = parser.parse_args()
+    manifest = args.manifest or os.environ.get('SMARTDRONESCAN_DATASET_MANIFEST')
+    if not manifest:
+        manifest = next((path for path in (WORKBENCH / '.local-scenes.json', WORKBENCH / 'simulator_app/web/scenes.json') if path.is_file()), None)
+    try:
+        if not manifest and (args.asset_root or args.default_scene):
+            parser.error('Set --manifest to configure dataset roots or a default scene.')
+        catalog = load_catalog(manifest, args.asset_root, args.default_scene) if manifest else SceneCatalog()
+        with WorkbenchServer(args.port, catalog) as server:
+            print(f'SmartDroneScan at http://127.0.0.1:{server.server_port}/ ({len(catalog.scenes)} local scenes)', flush=True)
+            server.serve_forever()
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == '__main__':
+    main()

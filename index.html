@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="A flight workbench for comparing viewpoint selection and route planning in synthetic indoor scenes.">
+  <meta name="description" content="A four-view flight workbench for comparing viewpoint selection and route planning in indoor 3D scenes.">
+  <meta name="smartdronescan-scene-library" content="">
   <title>SmartDroneScan · Flight Workbench</title>
   <link rel="stylesheet" href="./styles.css">
   <script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
@@ -12,12 +13,12 @@
   <header class="appnav">
     <a class="brand" href="./">SmartDroneScan <small>Flight workbench</small></a>
     <nav aria-label="Workbench"><a href="#fourViews" aria-current="page">Four-view replay</a><a href="#qualityDetails">Metrics</a></nav>
-    <span class="badge" id="scene-source">Synthetic scene</span>
+    <span class="badge" id="scene-source">Loading scene</span>
   </header>
   <main class="workbench-shell">
     <aside class="taskrail" aria-label="Mission library">
       <div class="railheading"><h2>Mission library</h2></div>
-      <label class="field"><span>Scene</span><select id="scene"></select></label>
+      <label class="field"><span>Scene</span><select id="scene" disabled></select></label>
       <label class="field"><span>Move budget</span><select id="budget"><option value="16">16 moves</option><option value="32">32 moves</option><option value="40" selected>40 moves</option><option value="64">64 moves</option><option value="120">120 moves</option></select></label>
       <details class="scene-import" id="sceneImport">
         <summary>Load a scene model</summary>
@@ -39,12 +40,12 @@
         <div class="row replaybar">
           <button id="alignViews" type="button">Align views</button>
           <button id="latest" type="button">Latest</button>
-          <button id="previous" type="button" aria-label="Previous move">←</button>
-          <button class="primary" id="play" type="button">Play replay</button>
-          <button id="next" type="button" aria-label="Next move">→</button>
+          <button id="previous" type="button" aria-label="Previous move" disabled>←</button>
+          <button class="primary" id="play" type="button" disabled>Play replay</button>
+          <button id="next" type="button" aria-label="Next move" disabled>→</button>
           <label>Speed <select id="speed"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
         </div>
-        <div class="row timeaxis"><input id="scrubber" type="range" min="0" max="0" value="0" aria-label="Flight timeline"><output id="clock" for="scrubber">0 / 0 moves</output></div>
+        <div class="row timeaxis"><input id="scrubber" type="range" min="0" max="0" value="0" aria-label="Flight timeline" disabled><output id="clock" for="scrubber">0 / 0 moves</output></div>
       </section>
       <div class="fourviews" id="fourViews">
         <section class="panel viewpanel routepanel" aria-labelledby="map-heading">

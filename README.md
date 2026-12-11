@@ -6,13 +6,37 @@ SmartDroneScan is a flight workbench for comparing viewpoint selection and route
 
 ## Run locally
 
-From the repository root, start a static server with Python 3.
+From the repository root, start the workbench with Python 3.
 
 ```bash
-python3 -m http.server 8000 --bind 127.0.0.1
+python3 serve_workbench.py --port 8000
 ```
 
-On Windows, use `py -3 -m http.server 8000 --bind 127.0.0.1`. Open [the simulator](http://127.0.0.1:8000/) in a desktop browser. The simulator runs in the browser with no package installation.
+On Windows, use `py -3.11 serve_workbench.py --port 8000`. Open [the simulator](http://127.0.0.1:8000/) in a desktop browser. The workbench can also run on a static host with the synthetic test rooms and browser GLB import.
+
+## Use a downloaded 3D dataset
+
+To open scans from a local collection, start the workbench with its manifest. The scene selector lists the real models available in the dataset. The first-person and overview windows render each scan's own mesh and textures.
+
+```bash
+python3 serve_workbench.py --port 8000 --manifest /path/to/scenes.json
+```
+
+The workbench accepts the original SmartDroneScan `simulator_app/web/scenes.json`. Installed Replica scenes appear under their dataset name, with `replica-office_1` selected at startup when available. You may choose another scene using `--default-scene`.
+
+For your own dataset, create a `smartdronescan-dataset-v1` manifest. Each scene needs an ID and a local GLB. You can save the manifest as `.local-scenes.json` in the workbench directory to use it on subsequent starts.
+
+```json
+{
+  "schema": "smartdronescan-dataset-v1",
+  "dataset": "My room scans",
+  "upAxis": "Y",
+  "defaultScene": "office",
+  "scenes": [{ "id": "office", "name": "Office scan", "mesh": "models/office.glb" }]
+}
+```
+
+The server serves the selected model and its optional navigation grid over the loopback address. Scene files are read from the manifest's directory or from directories explicitly supplied with `--asset-root`. Navigation uses the mesh-derived grid or the entry's optional `navigation` JSON. See the [catalog and grid schemas](docs/simulator-api.md).
 
 ## Load your own scene
 
@@ -36,7 +60,7 @@ Try **Design Studio** with a budget of **40 moves** and `A*` for both strategies
 | Flight map | The route so far, the next target, and the drone's heading. |
 | Observed map | The floor cells seen so far and nearby obstacle geometry. Follow the drone or orbit the map. |
 | Drone camera | A first-person perspective rendered from the drone's position and heading. |
-| Scene overview | The full synthetic scene and planned route. Follow the drone or look around independently. |
+| Scene overview | The full scene mesh and planned route. Follow the drone or look around independently. |
 
 | Choice | What it changes |
 | --- | --- |
