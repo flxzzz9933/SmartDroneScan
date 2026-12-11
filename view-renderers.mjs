@@ -104,6 +104,9 @@ export function drawFlightMap(canvas, run, frame, pose, view, palette) {
   context.strokeStyle = '#435a6d';
   context.lineWidth = 1;
   context.strokeRect(left, top, scene.width * size, scene.height * size);
+  if (run.spatial) {
+    for (const cell of frame.observed) dot(context, ...center(cell), Math.min(2, size * .20), '#74dbca');
+  }
 
   const point = [left + pose.x * size, top + pose.y * size];
   const fovRadius = Math.min(scene.cameraRange * size, 50 * view.zoom);
@@ -125,6 +128,9 @@ export function drawFlightMap(canvas, run, frame, pose, view, palette) {
   const [startX, startY] = center(scene.start);
   dot(context, startX, startY, 2, '#c2d0d6');
   dot(context, ...point, 4.9, '#0e2531', palette.route, 1.4);
+  if (run.spatial) {
+    line(context, [point, [point[0] + Math.cos(pose.bodyAngle) * 11, point[1] + Math.sin(pose.bodyAngle) * 11]], (p) => p, palette.route, 2.1);
+  }
   line(context, [point, [point[0] + Math.cos(pose.angle) * 10, point[1] + Math.sin(pose.angle) * 10]], (p) => p, '#d8eeff', 1.55);
 }
 

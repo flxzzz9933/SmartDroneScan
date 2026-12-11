@@ -1,4 +1,6 @@
-# Simulator API
+# Scene catalog and grid comparison API
+
+Continuous 3D control runs through the [spatial flight API](spatial-flight-api.md). The interface below covers the independent occupancy-grid comparison and the shared scene catalog.
 
 `simulator.mjs` runs a deterministic simulation in the browser or Node.js. Run two calls with the same scene and move budget to compare strategies.
 

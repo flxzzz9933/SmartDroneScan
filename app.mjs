@@ -1,8 +1,10 @@
 import { SCENES, VIEW_POLICIES, ROUTE_PLANNERS, simulate } from "./simulator.mjs";
 import { canvasSurface, dot, drawCamera, drawFlightMap, drawOrbit, line } from "./view-renderers.mjs";
+import { SpatialWorkbench } from "./spatial-workbench.mjs";
 
 const byId = (id) => document.getElementById(id);
 const scene = byId("scene");
+const flightMode = byId("flightMode");
 const budget = byId("budget");
 const scrubber = byId("scrubber");
 const play = byId("play");
@@ -36,6 +38,8 @@ const mapView = { zoom: 1, follow: false, center: null, panX: 0, panY: 0 };
 const viewDefaults = { angle: -.56, zoom: 1, center: null };
 const observedView = { ...viewDefaults, follow: true };
 const overviewView = { ...viewDefaults, follow: false };
+const spatial = new SpatialWorkbench({ canvases: meshCanvases, map, mapView, observedView, overviewView, targetMarker, cutaway });
+flightMode.value = new URLSearchParams(location.search).get("mode") === "grid" ? "grid" : "spatial";
 const states = { complete: "Full coverage", budget: "Budget reached", stalled: "No useful viewpoint" };
 
 let runs = [];
@@ -226,6 +230,7 @@ function drawChart() {
 }
 
 function render() {
+  if (spatial.active) return spatial.draw();
   if (!runs.length) return;
   updateReadout();
   const run = runs[active];
@@ -290,6 +295,13 @@ function runComparison(reset) {
   pause();
   const note = byId("scene-note");
   note.removeAttribute("data-error");
+  if (flightMode.value === "spatial") {
+    const mesh = activeMesh();
+    const layout = mesh?.navigation.scene ?? SCENES.find(({ id }) => id === selectedScene);
+    spatial.open({ mesh, layout });
+    return;
+  }
+  spatial.close();
   try {
     const steps = Number(budget.value);
     const mesh = activeMesh();
@@ -305,6 +317,9 @@ function runComparison(reset) {
     runVersion += 1;
     lastMove = Math.max(...runs.map((run) => run.metrics.steps));
     scrubber.max = lastMove;
+    scrubber.step = 1;
+    delete camera.dataset.position;
+    delete camera.dataset.pitch;
     scrubber.disabled = play.disabled = lastMove === 0;
     byId("export").disabled = false;
     note.textContent = mesh ? source + " · " + (mesh.fromSidecar ? "Navigation grid from JSON" : "Navigation grid derived from the source mesh") : runs[0].scene.description;
@@ -366,17 +381,16 @@ async function importScene(getFile, { sample = false, dataset = null, restore = 
     updateStatus(sidecar ? "Checking the navigation grid…" : "Finding a navigable floor…");
     await new Promise((resolve) => setTimeout(resolve, 0));
     if (sidecar?.size > 1024 * 1024) throw new Error("Choose a navigation JSON below 1 MiB.");
+    const triangles = sidecar ? null : library.collectSceneTriangles(model.root, navigationTools.MAX_NAVIGATION_TRIANGLES);
     const navigation = sidecar
       ? navigationTools.parseSceneNavigation(await (dataset ? await getCatalogResource(sidecar) : sidecar).text(), metadata)
-      : navigationTools.deriveSceneNavigation(
-        library.collectSceneTriangles(model.root, navigationTools.MAX_NAVIGATION_TRIANGLES), { ...dataset?.navigationOptions, ...metadata },
-      );
+      : navigationTools.deriveSceneNavigation(triangles, { ...dataset?.navigationOptions, ...metadata });
     updateStatus("Opening the three-dimensional views…");
     views = new library.MeshSceneViews(model, navigation);
     const old = imported;
     selectedScene = dataset ? datasetSelection(dataset.id) : importedId;
     const source = dataset?.dataset ?? (sample || restore?.sample ? "Bundled GLB sample" : "Browser GLB file");
-    imported = { navigation, views, selection: selectedScene, source, fromSidecar: Boolean(sidecar) };
+    imported = { navigation, views, triangles, selection: selectedScene, source, fromSidecar: Boolean(sidecar) };
     if (!dataset) savedBrowserFile = { file, name, axis, sidecar, sample: sample || restore?.sample };
     populateScenes();
     resetScenePresentation();
@@ -414,6 +428,7 @@ async function loadDataset(entry) {
 async function openInitialScene() {
   if (!catalogEndpoint) {
     scene.disabled = false;
+    if (flightMode.value === "spatial" && await loadSample()) return;
     runComparison(true);
     return;
   }
@@ -489,6 +504,7 @@ function bindViewport(canvas, { drag, wheel, reset }) {
 }
 
 function currentPose() {
+  if (spatial.active) return spatial.projectedPose;
   if (!runs.length) return { x: 0, y: 0, angle: 0 };
   return poseAt(runs[active], frameAt(runs[active]));
 }
@@ -537,6 +553,12 @@ function bindOrbit(canvas, view, prefix) {
 }
 
 prepareControls();
+flightMode.addEventListener("change", () => {
+  const url = new URL(location.href);
+  url.searchParams.set("mode", flightMode.value);
+  window.history.replaceState(null, "", url);
+  runComparison(true);
+});
 scene.addEventListener("change", () => {
   const requested = scene.value;
   if (requested.startsWith("dataset:")) {
@@ -564,18 +586,20 @@ navigationFile.addEventListener("change", () => {
 upAxis.addEventListener("change", () => {
   if (candidateFile) importScene(() => candidateFile);
 });
-sampleButton.addEventListener("click", () => {
-  if (importBusy) return;
+function loadSample() {
+  if (importBusy) return false;
   sceneFile.value = navigationFile.value = "";
   upAxis.value = "Y";
-  importScene(async () => {
+  return importScene(async () => {
     const response = await fetch(new URL("./examples/inspection-lab.glb", import.meta.url));
     if (!response.ok) throw new Error("Could not open the bundled GLB sample.");
     return new File([await response.blob()], "Inspection Lab.glb", { type: "model/gltf-binary" });
   }, { sample: true });
-});
+}
+sampleButton.addEventListener("click", loadSample);
 clearScene.addEventListener("click", async () => {
   if (imported?.selection === importedId) {
+    if (spatial.active) spatial.close();
     imported.views.dispose();
     imported = null;
   }
@@ -594,6 +618,7 @@ clearScene.addEventListener("click", async () => {
 });
 budget.addEventListener("change", () => { if (runs.length && !importBusy) runComparison(true); });
 play.addEventListener("click", () => {
+  if (spatial.active) return spatial.playback();
   if (playing) {
     pause();
     render();
@@ -604,16 +629,18 @@ play.addEventListener("click", () => {
   render();
   animation = requestAnimationFrame(animate);
 });
-for (const [control, target] of [
-  [previous, () => cursor - 1], [next, () => cursor + 1], [byId("latest"), () => lastMove],
+for (const [control, target, direction] of [
+  [previous, () => cursor - 1, -1], [next, () => cursor + 1, 1], [byId("latest"), () => lastMove, 0],
 ]) {
   control.addEventListener("click", () => {
+    if (spatial.active) return spatial.jump(direction);
     pause();
     moveTo(target());
   });
 }
 speed.addEventListener("change", () => { stepStarted = null; });
 scrubber.addEventListener("input", () => {
+  if (spatial.active) return spatial.scrub(Number(scrubber.value));
   pause();
   moveTo(Number(scrubber.value));
 });
@@ -659,13 +686,13 @@ for (const button of document.querySelectorAll("[data-exitfullscreen]")) {
 }
 
 byId("export").addEventListener("click", () => {
-  const output = {
+  const output = spatial.active ? spatial.flight.replay() : {
     schema: "smartdronescan-comparison-v1",
     ...(activeMesh() ? { navigationTransform: activeMesh().navigation.transform, sceneSource: activeMesh().source } : {}),
     runs: runs.map((run, index) => ({ strategy: lanes[index].label, ...run })),
   };
   const link = document.createElement("a");
-  link.download = "smartdronescan-" + runs[0].scene.id + "-comparison.json";
+  link.download = spatial.active ? "smartdronescan-" + output.scene.id + "-flight.json" : "smartdronescan-" + runs[0].scene.id + "-comparison.json";
   link.href = URL.createObjectURL(new Blob([JSON.stringify(output, null, 2)], { type: "application/json" }));
   document.body.append(link);
   link.click();

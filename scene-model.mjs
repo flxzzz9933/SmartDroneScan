@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
 import { canvasSurface } from './view-renderers.mjs';
+import { BODY_RADIUS, CAMERA_HEIGHT, CAMERA_WIDTH, HORIZONTAL_FOV, cameraBasis } from './spatial-flight.mjs';
 
 const MAX_MODEL_BYTES = 160 * 1024 * 1024;
 const COMPRESSED_EXTENSIONS = ['KHR_draco_mesh_compression', 'EXT_meshopt_compression', 'KHR_texture_basisu'];
-const CAMERA_HORIZONTAL_FOV = 74 * Math.PI / 180;
 
 export function validateLocalGlb(bytes) {
   if (!(bytes instanceof ArrayBuffer) || bytes.byteLength < 20) throw new Error('Choose a glTF 2.0 GLB file.');
@@ -31,6 +31,9 @@ export async function loadSceneModel(file, upAxis) {
   if (upAxis !== 'Y' && upAxis !== 'Z') throw new Error('Choose Y-up or Z-up.');
   const bytes = await file.arrayBuffer();
   validateLocalGlb(bytes);
+  const fingerprint = globalThis.crypto?.subtle
+    ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (value) => value.toString(16).padStart(2, '0')).join('')
+    : null;
   // GLTFLoader creates blob URLs for embedded images and data URLs for embedded URI assets.
   const manager = new THREE.LoadingManager().setURLModifier((url) => {
     if (url.startsWith('blob:') || url.startsWith('data:')) return url;
@@ -46,7 +49,31 @@ export async function loadSceneModel(file, upAxis) {
     disposeSceneModel(root);
     throw new Error('The GLB must contain finite, spatial scene geometry.');
   }
-  return { root, bounds };
+  return { root, bounds, fingerprint: fingerprint ? `${upAxis}-${fingerprint}` : null };
+}
+
+export function buildSyntheticModel(vertices, bounds) {
+  const position = new THREE.Float32BufferAttribute(vertices, 3);
+  const colors = new Float32Array(vertices.length);
+  const palette = ['#699494', '#ae8f6f', '#7893ad', '#877a97', '#95a379'];
+  const color = new THREE.Color();
+  for (let index = 0; index < position.count; index += 1) {
+    const item = Math.floor(index / 36);
+    color.set(item === 0 ? '#354c56' : item < 5 ? '#789aaa' : palette[item % palette.length]);
+    color.toArray(colors, index * 3);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', position);
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geometry.computeVertexNormals();
+  const root = new THREE.Group();
+  root.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .92 })));
+  const { min, max } = bounds;
+  const size = Math.max(max.x - min.x, max.z - min.z);
+  const grid = new THREE.GridHelper(size, Math.round(size), '#617987', '#405761');
+  grid.position.set((max.x + min.x) / 2, .003, (max.z + min.z) / 2);
+  root.add(grid);
+  return { root, bounds: new THREE.Box3(new THREE.Vector3(min.x, min.y, min.z), new THREE.Vector3(max.x, max.y, max.z)) };
 }
 
 export function collectSceneTriangles(root, maxTriangles) {
@@ -176,6 +203,7 @@ export class MeshSceneViews {
     this.orbit = new THREE.PerspectiveCamera(42, 1, near, far);
     this.cutaway = [new THREE.Plane(new THREE.Vector3(0, -1, 0), Math.max(floorY + 1.55, flightY + .33))];
     this.mask = observedMask(model.root, navigation);
+    this.geometryMaterials = sceneMaterials(model.root);
     this.blocked = new Set(navigation.scene.obstacles.map(({ x, y }) => y * navigation.scene.width + x));
 
     this.trip = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#70e2c2', depthTest: false }));
@@ -185,6 +213,17 @@ export class MeshSceneViews {
     this.target = new THREE.Mesh(new THREE.SphereGeometry(cellSize * .14, 12, 10), new THREE.MeshBasicMaterial({ color: '#ffd086' }));
     this.route.add(this.trip, this.planned, this.drone);
     this.scene.add(this.route, this.target);
+
+    this.spatial = new THREE.Group();
+    this.cloud = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color: '#82e5d2', size: .028 }));
+    this.spatialTrip = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#70e2c2', depthTest: false }));
+    this.spatialPlan = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#ffd086', depthTest: false }));
+    this.spatialDrone = new THREE.Mesh(new THREE.SphereGeometry(BODY_RADIUS, 10, 8), new THREE.MeshBasicMaterial({ color: '#b0ffed', depthTest: false }));
+    this.cameraDirection = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), .38, 0x9ecaff, .09, .045);
+    this.bodyDirection = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), .28, 0x70e2c2, .07, .038);
+    this.spatial.add(this.cloud, this.spatialTrip, this.spatialPlan, this.spatialDrone, this.bodyDirection, this.cameraDirection);
+    this.spatial.visible = false;
+    this.scene.add(this.spatial);
   }
 
   world({ x, y }, centered = false) {
@@ -268,6 +307,9 @@ export class MeshSceneViews {
 
   draw(run, frame, pose, canvases, observedView, overviewView, palette, showTarget, cutaway) {
     this.updateFrame(run, frame, palette.route);
+    this.renderer.localClippingEnabled = false;
+    this.model.root.visible = true;
+    this.spatial.visible = false;
     const eye = this.world(pose);
     this.drone.position.copy(eye);
     this.route.visible = false;
@@ -275,7 +317,7 @@ export class MeshSceneViews {
     this.mask.enabled.value = false;
     this.renderer.clippingPlanes = [];
     this.paint(canvases.camera, this.fpv, () => {
-      this.fpv.fov = 2 * Math.atan(Math.tan(CAMERA_HORIZONTAL_FOV / 2) / this.fpv.aspect) * 180 / Math.PI;
+      this.fpv.fov = 2 * Math.atan(Math.tan(HORIZONTAL_FOV / 2) / this.fpv.aspect) * 180 / Math.PI;
       this.fpv.position.copy(eye);
       this.fpv.lookAt(eye.x + Math.cos(pose.angle), eye.y, eye.z + Math.sin(pose.angle));
     });
@@ -289,6 +331,65 @@ export class MeshSceneViews {
       this.renderer.clippingPlanes = useCutaway ? this.cutaway : [];
       this.paint(canvas, this.orbit, () => this.positionOrbit(view, eye, useCutaway));
     }
+  }
+
+  setSpatialCamera(pose) {
+    const { position, forward } = cameraBasis(pose);
+    this.fpv.fov = 2 * Math.atan(Math.tan(HORIZONTAL_FOV / 2) / this.fpv.aspect) * 180 / Math.PI;
+    this.fpv.position.set(position.x, position.y, position.z);
+    this.fpv.lookAt(position.x + forward.x, position.y + forward.y, position.z + forward.z);
+  }
+
+  spatialCameraOnly() {
+    this.model.root.visible = true;
+    this.spatial.visible = this.route.visible = this.target.visible = false;
+    this.mask.enabled.value = false;
+    this.renderer.clippingPlanes = [];
+    this.renderer.localClippingEnabled = false;
+  }
+
+  captureSpatial(pose) {
+    this.spatialCameraOnly();
+    this.renderer.setSize(CAMERA_WIDTH, CAMERA_HEIGHT, false);
+    this.fpv.aspect = CAMERA_WIDTH / CAMERA_HEIGHT;
+    this.setSpatialCamera(pose);
+    this.fpv.updateProjectionMatrix();
+    this.renderer.render(this.scene, this.fpv);
+    return this.renderer.domElement.toDataURL('image/png');
+  }
+
+  drawSpatial(pose, history, points, target, canvases, observedView, overviewView, cutaway) {
+    this.spatialCameraOnly();
+    this.paint(canvases.camera, this.fpv, () => this.setSpatialCamera(pose));
+    const asVector = ({ x, y, z }) => new THREE.Vector3(x, y, z);
+    const update = (object, positions) => {
+      object.geometry.dispose();
+      object.geometry = new THREE.BufferGeometry().setFromPoints(positions.map(asVector));
+    };
+    if (this.spatialPoints !== points) {
+      this.spatialPoints = points;
+      update(this.cloud, points);
+    }
+    update(this.spatialTrip, [...history, pose.position]);
+    update(this.spatialPlan, target ? [pose.position, target] : []);
+    const eye = asVector(pose.position);
+    this.spatialDrone.position.copy(eye);
+    this.bodyDirection.position.copy(eye);
+    this.bodyDirection.setDirection(new THREE.Vector3(Math.cos(pose.bodyYaw), 0, Math.sin(pose.bodyYaw)));
+    this.cameraDirection.position.copy(eye);
+    this.cameraDirection.setDirection(asVector(cameraBasis(pose).forward));
+    this.spatial.visible = true;
+    this.spatialPlan.visible = Boolean(target);
+    for (const [canvas, view, observedOnly] of [[canvases.observed, observedView, true], [canvases.overview, overviewView, false]]) {
+      this.model.root.visible = !observedOnly;
+      this.cloud.visible = observedOnly;
+      this.renderer.localClippingEnabled = cutaway && !observedOnly;
+      if (this.renderer.localClippingEnabled) {
+        for (const material of this.geometryMaterials) material.clippingPlanes = this.cutaway;
+      }
+      this.paint(canvas, this.orbit, () => this.positionOrbit(view, eye, cutaway && !observedOnly));
+    }
+    this.model.root.visible = true;
   }
 
   dispose() {

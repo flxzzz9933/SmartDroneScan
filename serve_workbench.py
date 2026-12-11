@@ -12,6 +12,8 @@ import shutil
 import struct
 from urllib.parse import urlsplit
 
+from flight_bridge import FlightBridge, FlightError, MAX_BODY, PREFIX, SCHEMA, require
+
 
 WORKBENCH = Path(__file__).resolve().parent
 DATASET_SCHEMA = 'smartdronescan-dataset-v1'
@@ -22,12 +24,14 @@ MAX_NAVIGATION_BYTES = 1024 * 1024
 SCENE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\Z')
 UNSUPPORTED_GLB_EXTENSIONS = {'KHR_draco_mesh_compression', 'EXT_meshopt_compression', 'KHR_texture_basisu'}
 CATALOG_META = b'<meta name="smartdronescan-scene-library" content="">'
+FLIGHT_META = b'<meta name="smartdronescan-flight-api" content="">'
 STATIC_FILES = {
     '/': ('index.html', 'text/html; charset=utf-8'),
     '/index.html': ('index.html', 'text/html; charset=utf-8'),
     '/styles.css': ('styles.css', 'text/css; charset=utf-8'),
     **{f'/{name}.mjs': (f'{name}.mjs', 'text/javascript; charset=utf-8') for name in (
         'app', 'simulator', 'scene-model', 'scene-navigation', 'view-renderers',
+        'spatial-flight', 'spatial-geometry', 'spatial-workbench',
     )},
     **{f'/vendor/{name}.js': (f'vendor/{name}.js', 'text/javascript; charset=utf-8') for name in (
         'three.module', 'GLTFLoader', 'BufferGeometryUtils',
@@ -205,6 +209,8 @@ class WorkbenchServer(ThreadingHTTPServer):
         self.catalog_json = json.dumps(catalog.response(), ensure_ascii=False).encode('utf-8')
         self.assets = catalog.asset_routes()
         self.index = (WORKBENCH / 'index.html').read_bytes()
+        self.index = self.index.replace(FLIGHT_META, b'<meta name="smartdronescan-flight-api" content="./api/flight/v1/">', 1)
+        self.flight = FlightBridge()
         if catalog.scenes:
             if CATALOG_META not in self.index:
                 raise ValueError('Could not find the scene-library marker in index.html.')
@@ -213,27 +219,67 @@ class WorkbenchServer(ThreadingHTTPServer):
 
 
 class WorkbenchHandler(BaseHTTPRequestHandler):
+    def log_request(self, code='-', size='-'):
+        if self.path != PREFIX + 'sync' or code != 200:
+            super().log_request(code, size)
+
     def do_GET(self):
         self.serve(include_body=True)
 
     def do_HEAD(self):
         self.serve(include_body=False)
 
-    def serve(self, include_body):
+    def request_path(self):
         port = self.server.server_port
         if self.headers.get('Host') not in {'127.0.0.1', 'localhost', f'127.0.0.1:{port}', f'localhost:{port}'}:
             self.send_error(403, 'Use the loopback address shown in the console.')
-            return
+            return None
         try:
             path = urlsplit(self.path).path
         except ValueError:
             self.send_error(400, 'Invalid request path.')
-            return
+            return None
         if path.startswith('/api/') and self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'}:
-            self.send_error(403, 'Scene files are available to this workbench origin only.')
+            self.send_error(403, 'The API is available to this workbench origin only.')
+            return None
+        return path
+
+    def do_POST(self):
+        path = self.request_path()
+        if path is None:
+            return
+        if not path.startswith(PREFIX):
+            self.send_error(404, 'Unknown API endpoint.')
+            return
+        try:
+            origin = self.headers.get('Origin')
+            require(origin is None or origin == 'http://' + self.headers['Host'], 'Use the workbench origin.', 403)
+            require(self.headers.get_content_type() == 'application/json', 'Use Content-Type: application/json.', 415)
+            try:
+                size = int(self.headers.get('Content-Length', '0'))
+            except ValueError as error:
+                raise FlightError(400, 'Invalid request size.') from error
+            require(0 < size <= MAX_BODY, 'Expected a JSON body up to 1 MiB.', 413)
+            try:
+                data = json.loads(self.rfile.read(size))
+            except (ValueError, UnicodeError, RecursionError) as error:
+                raise FlightError(400, 'Invalid JSON body.') from error
+            status, response = self.server.flight.post(path[len(PREFIX):], data)
+            self.send_flight_json(status, response, True)
+        except FlightError as error:
+            self.send_flight_json(error.status, {'schema': SCHEMA, 'error': str(error)}, True)
+
+    def serve(self, include_body):
+        path = self.request_path()
+        if path is None:
             return
         if path in ('/', '/index.html'):
             self.send_bytes(self.server.index, 'text/html; charset=utf-8', include_body)
+        elif path.startswith(PREFIX):
+            try:
+                self.send_flight_json(200, self.server.flight.get(path[len(PREFIX):]), include_body)
+            except FlightError as error:
+                self.send_flight_json(error.status, {'schema': SCHEMA, 'error': str(error)}, include_body)
         elif path == '/api/scenes':
             self.send_bytes(self.server.catalog_json, 'application/json; charset=utf-8', include_body)
         elif path in self.server.assets:
@@ -261,13 +307,20 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass
 
-    def send_bytes(self, payload, content_type, include_body):
-        self.send_file_headers(content_type, len(payload))
-        if include_body:
-            self.wfile.write(payload)
+    def send_flight_json(self, status, response, include_body):
+        payload = json.dumps(response, ensure_ascii=False).encode('utf-8')
+        self.send_bytes(payload, 'application/json; charset=utf-8', include_body, status)
 
-    def send_file_headers(self, content_type, size):
-        self.send_response(200)
+    def send_bytes(self, payload, content_type, include_body, status=200):
+        self.send_file_headers(content_type, len(payload), status)
+        if include_body:
+            try:
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+
+    def send_file_headers(self, content_type, size, status=200):
+        self.send_response(status)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(size))
         self.send_header('Cache-Control', 'no-store')

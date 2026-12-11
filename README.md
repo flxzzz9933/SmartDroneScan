@@ -1,8 +1,15 @@
 # SmartDroneScan
 
-SmartDroneScan is a flight workbench for comparing viewpoint selection and route planning. Run two strategies in the same indoor layout, replay the selected flight from four synchronized views, and compare what each strategy observes under the same movement budget.
+SmartDroneScan is a visual simulator for next-best-view policies in indoor 3D scenes. Your policy chooses the next position and camera angles. The workbench executes the flight, renders the camera, and records synchronized views for replay.
 
-![SmartDroneScan flight workbench with the route map, observed map, first-person drone camera, and scene overview](docs/media/simulator.jpg)
+```mermaid
+flowchart LR
+    Model[Your policy] -->|Next XYZ and camera angles| API[Local flight API]
+    API -->|Target pose| Simulator[3D flight simulator]
+    Simulator -->|Camera observation and actual pose| API
+    API -->|RGB, sparse depth, and pose| Model
+    Simulator --> Replay[Four synchronized views and replay]
+```
 
 ## Run locally
 
@@ -13,6 +20,20 @@ python3 serve_workbench.py --port 8000
 ```
 
 On Windows, use `py -3.11 serve_workbench.py --port 8000`. Open [the simulator](http://127.0.0.1:8000/) in a desktop browser. The workbench can also run on a static host with the synthetic test rooms and browser GLB import.
+
+## Fly a 3D scene
+
+1. Start the local server and open [the workbench](http://127.0.0.1:8000/?mode=spatial). The example **Inspection Lab** loads when you have no registered dataset. Otherwise, choose a scene from your dataset.
+2. Use the demonstration flight or run the example external controller from a second terminal. The browser must stay open because it runs the simulator.
+3. Replay the trajectory from the flight map, observed map, drone camera, or scene overview. Scrub to see the drone position and camera angle at the same time. Export the run as JSON.
+
+```bash
+python3 examples/spatial-strategy.py --url http://127.0.0.1:8000 --steps 6 --replay flight.json
+```
+
+On Windows, replace `python3` with `py -3.11`. The example reads the simulator state, chooses a nearby viewpoint, waits for the command outcome, and saves the trajectory. Use **Open a flight replay** with the same scene to load the file.
+
+The drone can fly forward, backward, sideways, up, down, or diagonally across all three axes. Body yaw and the camera's yaw and pitch can change while the drone is moving. Rejected targets stay in the decision log. The [spatial flight API](docs/spatial-flight-api.md) describes the observation and command contract so policies can run in another process.
 
 ## Use a downloaded 3D dataset
 
@@ -36,7 +57,7 @@ For your own dataset, create a `smartdronescan-dataset-v1` manifest. Each scene 
 }
 ```
 
-The server serves the selected model and its optional navigation grid over the loopback address. Scene files are read from the manifest's directory or from directories explicitly supplied with `--asset-root`. Navigation uses the mesh-derived grid or the entry's optional `navigation` JSON. See the [catalog and grid schemas](docs/simulator-api.md).
+The server serves the selected model and its optional navigation grid over the loopback address. Scene files are read from the manifest's directory or from directories explicitly supplied with `--asset-root`. Grid comparison uses the mesh-derived grid or the entry's optional `navigation` JSON. Spatial flight checks against the loaded geometry. See the [catalog and grid schemas](docs/simulator-api.md).
 
 ## Load your own scene
 
@@ -44,7 +65,11 @@ Open **Load a scene model** and pick a local, self-contained glTF 2.0 binary (`.
 
 The browser reads your file locally. Route planning uses an occupancy grid derived from the mesh for a single flight height. The first-person and overview cameras render the original mesh. Use a single-level indoor scene with a solid floor and apply the model's scale before exporting. Export below 160 MiB with embedded textures and Draco, meshopt, and Basis/KTX2 compression disabled. You can also supply your own grid in **Navigation grid**. A legacy Habitat `.navmesh` can still be used in the original Habitat workbench. See [scene input and the simulator API](docs/simulator-api.md).
 
-## Compare two strategies
+## Compare grid strategies
+
+Select **Grid comparison** from the **Mode** menu or [open it directly](http://127.0.0.1:8000/?mode=grid).
+
+![The workbench in grid comparison mode, showing the four-pane layout shared with spatial flight](docs/media/simulator.jpg)
 
 1. Choose a **Scene** and **Move budget**. Both strategies start in the same cell and use the same sensor model.
 2. Select a **Viewpoint policy** and **Route planner** for each strategy. To isolate either choice, use the same setting for the other.
@@ -72,13 +97,17 @@ Try **Design Studio** with a budget of **40 moves** and `A*` for both strategies
 
 ## What the simulator measures
 
-The simulation uses built-in floor plans or a grid derived from an imported scene, static obstacles, cardinal moves, and a range-limited sensor with line-of-sight occlusion. Coverage is the percentage of free cells seen at least once by the omnidirectional simulation sensor. One move travels one grid cell. Route-search expansions count how many cells the planner processes when computing routes.
+Grid comparison uses an occupancy grid, cardinal moves, and a range-limited omnidirectional sensor. Its coverage is the percentage of free cells seen at least once, and one move travels one cell. Spatial flight tracks a continuous camera pose and only renders observations from that pose.
 
-Use the [simulator API](docs/simulator-api.md) to compare your own viewpoint policy or route planner alongside the built-ins. With Node.js installed, run the [custom strategy example](examples/custom-strategy.mjs) using `node examples/custom-strategy.mjs` and the tests using `node --test`.
+Use the [grid comparison API](docs/simulator-api.md) to add grid policies and planners. Run `node examples/custom-strategy.mjs` for the grid example. Run `node --test` and `python3 -B -m unittest discover -s tests` to check the simulator and local HTTP server.
 
 Scene import and rendering use [three.js under the MIT license](vendor/LICENSE).
+
+## Research background
+
+SmartDroneScan grew out of indoor active reconstruction experiments. The earlier workbench ran Greedy NBV and a port of the ActiveGS mapper and planner against simulated RGB-D observations. Later work evaluated pretrained GenNBV and Hestia policies with a shared flight executor and explored learned scoring of candidate viewpoints. This repository packages the visual simulator and controller interface. The model, its mapping stack, and any global route planning run in the user's controller. [ActiveGS](https://arxiv.org/abs/2412.17769) · [GenNBV](https://github.com/zjwzcx/GenNBV) · [Hestia](https://github.com/johnnylu305/Hestia-NBV-Demo)
 
 ## Publish the demo
 
 After making the repository public, open **Settings → Pages** and choose **Deploy from a branch**.
-Select the `main` branch and `/(root)`, then save. [GitHub Pages setup](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+Select the `main` branch and `/(root)`, then save. Run the Python server locally to connect an external controller. [GitHub Pages setup](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
