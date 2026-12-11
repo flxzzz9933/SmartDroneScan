@@ -329,7 +329,9 @@ export class SpatialWorkbench {
   scrub(time) {
     if (!this.flight || this.flight.segment) return;
     this.replayPlaying = false;
-    this.reviewTime = Math.max(0, Math.min(time, this.flight.timeSeconds));
+    const end = this.flight.timeSeconds;
+    // The native range input can round its numeric maximum when serializing the value.
+    this.reviewTime = time >= end - 1e-9 ? end : Math.max(0, time);
     this.draw();
   }
 
@@ -446,7 +448,7 @@ export class SpatialWorkbench {
     this.canvases.overview.setAttribute('aria-label', `${this.layout.name} geometry, drone, and 3D route`);
     this.canvases.observed.setAttribute('aria-label', `${this.points.length} observed depth samples in 3D`);
     const scrubber = byId('scrubber');
-    scrubber.step = '.001';
+    scrubber.step = 'any';
     const maxTime = flight.segment?.end ?? flight.timeSeconds;
     scrubber.max = maxTime;
     scrubber.value = time;

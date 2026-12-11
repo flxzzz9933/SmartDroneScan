@@ -14,12 +14,12 @@ Run `python3 serve_workbench.py --port 8000` from the repository root. Open [the
 
 ## Control loop
 
-1. Read the state and remember its `runId` and `observationId`.
-2. Compute a target and submit it with both IDs. Treat the returned `commandId` as acknowledgment that the server received the request.
-3. Poll state for the matching `lastCommand`. Use its outcome and the actual pose to decide what to do next. An accepted command may still be in motion. A rejected command leaves the current pose available for recovery.
-4. Use the next observation for the next decision. Loading another scene invalidates requests tied to the old session.
+1. Wait for `connected` and `readyForCommand` in the state. Read `runId`, `observationId`, `pose`, and `camera` together.
+2. Compute a target and submit it with both IDs. HTTP 202 returns a `commandId` with status `queued`.
+3. Poll for the matching `lastCommand.commandId` and wait for `arrived` or `rejected`. A move in progress may report `accepted`. A rejection includes a `reason` string.
+4. Read the new observation after `arrived`. A rejected flight can be retried from the same observation when its ID is still current. Loading or resetting a scene creates a new `runId`.
 
-`GET state` includes `connected` and `readyForCommand`. A valid `POST commands` returns HTTP 202 and a queued command ID. A busy workbench, a disconnected browser, or a stale observation produces HTTP 409. Wait for readiness and obtain a new observation before retrying.
+`GET state` returns HTTP 404 before the browser publishes its first observation. `POST commands` returns HTTP 400 for malformed JSON or invalid pose fields, and HTTP 409 for a busy or disconnected browser or an outdated run or observation. These errors include an `error` field. Bounds and geometry checks run in the browser after a valid request is queued, so read `lastCommand` for that decision.
 
 Use the values from the current state before choosing a target. The values below only show the command shape.
 
@@ -39,14 +39,17 @@ Use the values from the current state before choosing a target. The values below
 | Value | Convention |
 | --- | --- |
 | `position` | Absolute scene coordinates in meters. Local scenes are normalized to Y-up before flight. |
-| `bodyYaw` | Body heading in radians. Zero faces +X, and positive yaw turns toward +Z. |
-| `cameraYaw` | Gimbal yaw in radians relative to the body. |
+| `bodyYaw` | Body heading in radians within ±π. Zero faces +X, and positive yaw turns toward +Z. |
+| `cameraYaw` | Gimbal yaw in radians within ±π, relative to the body. |
 | `cameraPitch` | Gimbal pitch in radians, limited to ±80°. Positive angles look up. |
-| `timeSeconds` | Simulator time reported for the published pose. |
-| `camera` | World-space optical position and forward/right/up vectors, pinhole intrinsics, and a 320×180 PNG as a data URL when rendering is available. |
+| `pose`, `timeSeconds` | Simulator pose and time at which the current `camera` observation was captured. |
+| `flight.currentPose`, `flight.timeSeconds` | Latest progress reported by the browser, including intermediate poses during flight. |
+| `camera` | World-space optical position and forward/right/up vectors, `intrinsics`, and `rgbDataUrl` with the 320×180 camera PNG. |
 | `camera.depth` | Sparse 16×9 pinhole depth with its own pixel intrinsics. Values are row-major optical-axis distances in meters, up to 12 m. `null` means no surface returned within range. |
 
-State also includes scene identity, the simulator's spatial bounds, the drone radius, and the actual body and camera pose. Use the camera image and pose as the observation for a viewpoint policy. The package provides a kinematic visual simulator. A controller can implement its own mapping, dense depth model, or multi-waypoint planner. Each command requests a straight segment of up to 8 m. The simulator checks the swept drone volume along the segment. Compose longer routes as multiple accepted decisions. The sparse depth uses the first mesh intersection and treats surfaces as opaque. Full scene meshes and the overview exist for simulation and review, so evaluating an observation-driven policy requires keeping those out of its input.
+To turn a depth sample at column `u` and row `v` into a world point, multiply `forward + ((u - cx) / fx) * right + ((cy - v) / fy) * up` by the sample value, then add `camera.position`. Use `fx`, `fy`, `cx`, and `cy` from `camera.depth` for depth, and from `camera.intrinsics` for the RGB image. Pixel coordinates begin at the upper-left pixel center at `(0, 0)`. The sparse depth uses the first mesh intersection and treats surfaces as opaque.
+
+State also includes scene identity, flight bounds, and the drone radius. Each command requests a straight segment of up to 8 m, with translation and camera rotation interpolated over the same time interval. The simulator checks the swept drone volume along the segment. Compose longer routes as multiple accepted decisions. Full scene meshes and the overview are available for simulation and review. Give an observation-driven policy its camera observation and pose.
 
 ## Replay and scene data
 
