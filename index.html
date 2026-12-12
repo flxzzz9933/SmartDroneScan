@@ -28,7 +28,7 @@
       <section class="workspace-tools" aria-label="Scene and flight setup">
         <div class="row scene-tools">
           <label class="field scene-picker"><span id="sceneLabel">Scene</span><select id="scene" aria-labelledby="sceneLabel" disabled></select></label>
-          <button type="button" id="showSceneImport" aria-expanded="false" aria-controls="sceneImport">Import scene</button>
+          <button type="button" id="showSceneImport" aria-expanded="false" aria-controls="sceneImport">Import your scene</button>
           <span id="scene-source" class="badge">Loading scene</span>
           <label class="field" id="gridBudget" hidden><span>Move budget</span><select id="budget"><option value="16">16 moves</option><option value="32">32 moves</option><option value="40" selected>40 moves</option><option value="64">64 moves</option><option value="120">120 moves</option></select></label>
           <button id="gimbalToggle" type="button" aria-pressed="true" hidden>Gimbal</button>
@@ -39,21 +39,32 @@
           <label class="field"><span>Scene model (.glb)</span><input id="sceneFile" type="file" accept=".glb,model/gltf-binary"></label>
           <label class="field"><span>Navigation grid (.json, optional)</span><input id="navigationFile" type="file" accept=".json,application/json"></label>
           <div class="row"><button id="sample-scene" type="button">Open Inspection Lab</button><button id="clear-scene" type="button" hidden>Clear custom scene</button></div>
-          <p class="controlhint" id="sceneImportStatus" role="status">Files stay in this browser.</p>
+          <p class="controlhint" id="sceneImportStatus" role="status">Choose a self-contained GLB. A navigation JSON is optional. Files stay in this browser.</p>
         </section>
         <section class="panel external-controls" id="externalControls" aria-label="External algorithm setup" hidden>
-          <div class="row external-connection">
-            <div class="field"><span>Local HTTP</span><strong id="spatialApi" role="status">Controller disabled</strong></div>
-            <button class="primary" type="button" id="connectAlgorithm">Enable controller</button>
-            <div class="field" id="bridgeEndpoint" hidden><span>API address</span><code></code></div>
+          <div class="row external-actions">
+            <button class="primary" id="runExampleAlgorithm" type="button" aria-describedby="algorithmSummary">Run example algorithm</button>
+            <button id="showExternalSetup" type="button" aria-expanded="false" aria-controls="externalSetup">Connect your algorithm</button>
+            <button id="replayAlgorithm" type="button" aria-describedby="algorithmSummary" disabled>Replay this algorithm flight</button>
           </div>
-          <p>To switch strategies, stop the current program and launch the next program against this API.</p>
-          <details id="controllerExample" hidden>
-            <summary>Example commands</summary>
-            <p>Run either command from the repository root.</p>
-            <label class="field"><span>Depth clearance</span><input type="text" readonly spellcheck="false"></label>
-            <label class="field"><span>Panoramic survey</span><input type="text" readonly spellcheck="false" data-policy="examples/survey-strategy.py"></label>
-          </details>
+          <strong id="spatialApi" role="status">Ready for an algorithm</strong>
+          <p id="algorithmSummary" role="status">The browser example uses depth to choose six viewpoints on the selected scene. Replay the recorded flight when the algorithm stops.</p>
+          <button id="examplePracticeScene" type="button" hidden>Try Inspection Lab</button>
+          <div id="externalSetup" class="external-setup" hidden>
+            <p id="externalNextStep">Start the local SmartDroneScan server, then open its address in your browser.</p>
+            <div class="row">
+              <button id="connectAlgorithm" type="button" hidden>Disconnect external connection</button>
+              <a href="https://github.com/flxzzz9933/SmartDroneScan/blob/main/docs/spatial-flight-api.md" target="_blank" rel="noopener">Flight API documentation</a>
+            </div>
+            <details id="controllerExample">
+              <summary>Connection address and example commands</summary>
+              <div class="field" id="bridgeEndpoint" hidden><span>API address</span><code></code></div>
+              <p>Run these commands from the repository root. Stop one program before starting another.</p>
+              <label class="field" id="serverExample"><span>Start the workbench</span><input type="text" value="python serve_workbench.py --port 8000" readonly spellcheck="false"></label>
+              <label class="field"><span>Python flight client</span><input type="text" data-flight-example readonly spellcheck="false"></label>
+              <label class="field"><span>Python client with a custom policy file</span><input type="text" data-flight-example data-policy="examples/survey-strategy.py" readonly spellcheck="false"></label>
+            </details>
+          </div>
         </section>
         <div class="tasklist" id="taskList" hidden></div>
       </section>

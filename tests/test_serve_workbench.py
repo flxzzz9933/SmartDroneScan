@@ -1,11 +1,12 @@
 import json
+import os
 from pathlib import Path
 import struct
 import tempfile
 from types import SimpleNamespace
 import unittest
 
-from serve_workbench import DATASET_SCHEMA, WorkbenchHandler, load_catalog
+from serve_workbench import DATASET_SCHEMA, SceneCatalog, WorkbenchHandler, WorkbenchServer, load_catalog
 
 
 def write_glb(path, **manifest):
@@ -86,6 +87,15 @@ class CatalogTests(unittest.TestCase):
         manifest = self.write_manifest([{'id': 'office', 'mesh': 'office.glb'}] * 2)
         with self.assertRaisesRegex(ValueError, 'Duplicate scene ID'):
             load_catalog(manifest, [assets])
+
+
+class WindowsLauncherTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'nt', 'Windows permits a second socket with the default reuse setting.')
+    def test_launcher_cannot_bind_over_a_running_workbench(self):
+        with WorkbenchServer(0, SceneCatalog()) as running:
+            with self.assertRaises(OSError):
+                with WorkbenchServer(running.server_port, SceneCatalog(), exclusive_port=True):
+                    pass
 
 
 class RouteScopeTests(unittest.TestCase):

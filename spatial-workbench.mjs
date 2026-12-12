@@ -3,12 +3,14 @@ import {
   poseDuring, relativeViewpoint, restoreReplay, sampleDepth, syntheticScene,
 } from './spatial-flight.mjs';
 import { drawFlightMap } from './view-renderers.mjs';
+import { EXAMPLE_NAME, EXAMPLE_VIEWPOINTS, runExampleAlgorithm } from './example-algorithm.mjs';
 
 const byId = (name) => document.getElementById(name);
 const rad = Math.PI / 180;
 const headingDegrees = (yaw) => ((Math.round(yaw / rad) + 540) % 360) - 180;
 const runId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, '0')).join('');
 const palette = { route: '#70e2c2', observed: '#315f59', visible: '#4f9586' };
+const defaultAlgorithmSummary = 'The browser example uses depth to choose six viewpoints on the selected scene. Replay the recorded flight when the algorithm stops.';
 const keyboard = {
   w: ['forward', .25], s: ['forward', -.25], a: ['right', -.25], d: ['right', .25],
   r: ['up', .20], f: ['up', -.20], q: ['bodyTurn', -.28], e: ['bodyTurn', .28],
@@ -24,18 +26,20 @@ export class SpatialWorkbench {
   constructor({ canvases, map, mapView, observedView, overviewView, targetMarker, cutaway, onFrame }) {
     Object.assign(this, { canvases, map, mapView, observedView, overviewView, targetMarker, cutaway, onFrame });
     this.endpoint = document.querySelector('meta[name="smartdronescan-flight-api"]').content;
+    const endpoint = this.endpoint ? new URL(this.endpoint, location.href) : new URL('http://127.0.0.1:8000/api/flight/v1/');
     if (this.endpoint) {
       const address = byId('bridgeEndpoint');
-      const endpoint = new URL(this.endpoint, location.href);
       address.querySelector('code').textContent = endpoint.href;
       address.hidden = false;
-      const examples = byId('controllerExample');
-      examples.hidden = false;
-      for (const example of examples.querySelectorAll('input')) {
+      byId('serverExample').hidden = true;
+    }
+    const python = navigator.platform.startsWith('Win') ? 'py -3.11' : 'python3';
+    for (const example of byId('controllerExample').querySelectorAll('input')) {
+      if (example.hasAttribute('data-flight-example')) {
         const policy = example.dataset.policy ? ` --policy ${example.dataset.policy}` : '';
-        example.value = `python examples/spatial-strategy.py --url "${endpoint.origin}" --steps 6${policy}`;
-        example.addEventListener('focus', () => example.select());
-      }
+        example.value = `${python} examples/spatial-strategy.py --url "${endpoint.origin}" --steps 6${policy}`;
+      } else example.value = `${python} serve_workbench.py --port 8000`;
+      example.addEventListener('focus', () => example.select());
     }
     this.owner = runId();
     this.generation = 0;
@@ -51,9 +55,19 @@ export class SpatialWorkbench {
     byId('spatialLoad').addEventListener('change', (event) => this.load(event.target));
     byId('openReplay').addEventListener('click', () => byId('spatialLoad').click());
     byId('gimbalToggle').addEventListener('click', () => this.toggleGimbal());
+    byId('showExternalSetup').addEventListener('click', () => this.toggleExternalSetup());
+    byId('runExampleAlgorithm').addEventListener('click', () => {
+      if (this.exampleRun) {
+        this.exampleRun.controller.abort();
+        this.setExampleSummary('Stopping the example. An accepted viewpoint can still finish.');
+      } else {
+        this.startExample();
+      }
+    });
+    byId('replayAlgorithm').addEventListener('click', () => this.playback({ restart: true }));
     byId('connectAlgorithm').addEventListener('click', () => {
       if (this.connection) this.detach();
-      else this.connect();
+      else this.connectExternalProgram();
     });
     byId('spatialKeyboard').addEventListener('click', () => camera.focus());
     camera.addEventListener('keydown', (event) => {
@@ -105,6 +119,8 @@ export class SpatialWorkbench {
     this.loadingScene = loading;
     if (loading) {
       this.releaseInputs();
+      if (this.exampleRun) this.exampleSummary = null;
+      this.cancelExample();
       this.detach();
     }
     if (this.flight) this.draw();
@@ -158,6 +174,7 @@ export class SpatialWorkbench {
 
   close() {
     this.generation += 1;
+    this.cancelExample();
     this.detach();
     this.releaseInputs();
     this.stop();
@@ -210,12 +227,15 @@ export class SpatialWorkbench {
     if (!this.world) return;
     this.stop();
     this.releaseInputs();
+    this.cancelExample();
     this.detach();
     const world = this.gimbal ? this.world : this.levelStartWorld;
     this.flight = new SpatialFlight(world, this.metadata, runId());
     this.reconstructions = [];
     this.observationId = -1;
     this.lastCommand = null;
+    this.algorithmArrivals = 0;
+    this.exampleSummary = null;
     this.reviewTime = null;
     this.readOnly = false;
     this.samples = [];
@@ -224,7 +244,7 @@ export class SpatialWorkbench {
     this.showControls(true);
     const note = byId('scene-note');
     note.removeAttribute('data-error');
-    note.textContent = this.controlMode === 'manual' ? 'Fly from the Drone camera in window 3.' : 'Send spatial viewpoints from a separate algorithm process.';
+    note.textContent = this.controlMode === 'manual' ? 'Fly from the Drone camera in window 3.' : `Choose an algorithm to fly ${this.layout.name}.`;
     byId('cutawayControl').hidden = false;
     byId('scene-source').textContent = this.metadata.source;
     byId('scene-source').title = this.metadata.source;
@@ -236,8 +256,8 @@ export class SpatialWorkbench {
   connect() {
     if (!this.endpoint || this.controlMode !== 'external' || !this.live || this.connection || this.flight.segment) return;
     const connection = { runId: this.flight.runId, claim: true, nextSyncTime: 0, state: 'Connecting to the local bridge…' };
-    this.connection = connection;
     this.captureRGB();
+    this.connection = connection;
     connection.poller = window.setInterval(() => this.sync(), 450);
     this.updateConnection();
     this.sync();
@@ -246,6 +266,7 @@ export class SpatialWorkbench {
   detach(beacon = false) {
     const { connection } = this;
     if (!connection) return;
+    this.exampleRun?.controller.abort();
     this.connection = null;
     window.clearInterval(connection.poller);
     const body = JSON.stringify({ owner: this.owner, runId: connection.runId });
@@ -263,13 +284,147 @@ export class SpatialWorkbench {
   }
 
   updateConnection() {
+    if (this.controlMode !== 'external') return;
+    const bridgeReady = Boolean(this.endpoint);
+    const busy = !this.live || Boolean(this.flight?.segment);
+    const attached = this.connection?.strategy?.status === 'connected';
     const button = byId('connectAlgorithm');
-    button.textContent = this.connection ? 'Disable controller' : 'Enable controller';
-    button.disabled = !this.connection && (!this.endpoint || !this.live || Boolean(this.flight?.segment));
+    button.hidden = !bridgeReady;
+    button.textContent = this.connection ? 'Disconnect external connection' : 'Enable external connection';
+    button.disabled = Boolean(this.exampleRun) || (!this.connection && busy);
+    const example = byId('runExampleAlgorithm');
+    example.textContent = this.exampleRun ? 'Stop example' : 'Run example algorithm';
+    example.disabled = this.exampleRun ? this.exampleRun.controller.signal.aborted : !bridgeReady || busy || attached;
+    byId('replayAlgorithm').disabled = Boolean(this.exampleRun || this.flight?.segment || attached)
+      || !(this.algorithmArrivals || (this.readOnly && this.flight?.segments.length));
     const status = byId('spatialApi');
-    const message = this.connection?.state ?? (this.endpoint ? 'Controller disabled' : 'Start the local workbench server to connect a controller.');
+    const message = this.exampleSummary?.heading ?? this.connection?.state
+      ?? (bridgeReady ? 'Ready for an algorithm' : 'Open the local workbench to run live algorithms');
     if (status.textContent !== message) status.textContent = message;
-    status.toggleAttribute('data-error', Boolean(this.connection?.error));
+    status.toggleAttribute('data-error', Boolean(this.exampleSummary?.error || this.connection?.error));
+    const next = byId('externalNextStep');
+    const instruction = !bridgeReady
+      ? 'Run the workbench command below, then open http://127.0.0.1:8000/?mode=external.'
+      : this.exampleRun ? 'Stop the browser example before connecting a separate program.'
+      : !this.live ? 'Return to live from the timeline or reset a replay file before connecting your program.'
+      : attached ? 'Send viewpoints from the connected program. Stop that program before switching to another.'
+      : 'Run your program in a separate terminal using this workbench address. Attach to the live run and send a viewpoint.';
+    if (next.textContent !== instruction) next.textContent = instruction;
+    this.updateAlgorithmSummary();
+  }
+
+  toggleExternalSetup() {
+    const panel = byId('externalSetup');
+    panel.hidden = !panel.hidden;
+    byId('showExternalSetup').setAttribute('aria-expanded', String(!panel.hidden));
+    if (!panel.hidden && !this.exampleRun) this.connectExternalProgram();
+  }
+
+  connectExternalProgram() {
+    this.exampleSummary = null;
+    try {
+      this.connect();
+    } catch (error) {
+      this.setExampleSummary(`Could not start the connection. ${error.message}`, { error: true });
+    }
+    this.updateConnection();
+  }
+
+  cancelExample() {
+    this.exampleRun?.controller.abort();
+    this.exampleRun = null;
+  }
+
+  setExampleSummary(message, { error = false, practice = false, heading } = {}) {
+    this.exampleSummary = { message, error, practice, heading };
+    this.updateConnection();
+  }
+
+  updateAlgorithmSummary() {
+    const arrivals = this.algorithmArrivals;
+    const replay = arrivals ? `${arrivals} recorded viewpoint${arrivals === 1 ? '' : 's'}. Replay this algorithm flight to watch from the beginning.` : '';
+    const last = this.lastCommand;
+    const strategy = this.connection?.strategy;
+    let message = defaultAlgorithmSummary;
+    let isError = false;
+    if (this.readOnly) {
+      message = 'Replay file open. Use Replay this algorithm flight to watch from the beginning, or Reset flight to fly this scene.';
+    } else if (!this.endpoint) {
+      message = 'Use Connect your algorithm for the launch command, or Open replay below to watch a saved flight.';
+    } else if (this.exampleSummary) {
+      ({ message, error: isError } = this.exampleSummary);
+    } else if (this.connection?.error) {
+      message = 'Check that this tab is open on the local SmartDroneScan server and no other tab controls the flight.';
+    } else if (strategy?.status === 'connected' && !this.connection.receivedCommand) {
+      message = 'Waiting for the first viewpoint. Have your connected program send a command.';
+    } else if (strategy?.status === 'connected' && last?.status === 'accepted') {
+      message = `Received viewpoint ${arrivals + 1}. The drone is moving to it.`;
+    } else if (strategy?.status === 'connected' && last?.status === 'rejected') {
+      message = `Viewpoint rejected. ${last.reason}`;
+      isError = true;
+    } else if (strategy?.status === 'connected') {
+      message = `Reached viewpoint ${arrivals}. Stop the running program to replay this flight.`;
+    } else if (replay) {
+      message = replay;
+    } else if (strategy?.status === 'disconnected') {
+      message = 'The program disconnected before sending a usable viewpoint. Start a program or run the browser example.';
+    } else if (this.connection && !this.connection.claim) {
+      message = 'Start your program with the address under Connect your algorithm, then send its first viewpoint.';
+    } else if (!this.live) {
+      message = 'Return to live from the timeline to run another algorithm.';
+    }
+    const status = byId('algorithmSummary');
+    if (status.textContent !== message) status.textContent = message;
+    status.toggleAttribute('data-error', isError);
+    byId('examplePracticeScene').hidden = !this.exampleSummary?.practice || this.metadata?.source === 'Bundled GLB sample';
+  }
+
+  async startExample() {
+    if (!this.endpoint || !this.live || this.exampleRun || this.flight.segment || this.connection?.strategy?.status === 'connected') return;
+    const task = { flight: this.flight, controller: new AbortController() };
+    this.exampleRun = task;
+    const current = () => this.exampleRun === task && this.flight === task.flight;
+    this.setExampleSummary(`Starting ${EXAMPLE_NAME} on ${this.layout.name}…`);
+    this.draw();
+    try {
+      this.connect();
+      const { moved } = await runExampleAlgorithm({
+        endpoint: this.endpoint, runId: task.flight.runId, signal: task.controller.signal,
+        checkConnection: () => {
+          if (this.connection?.error) throw new Error(this.connection.state);
+        },
+        progress: ({ status, turn, reason }) => {
+          if (!current() || task.controller.signal.aborted) return;
+          const label = `Viewpoint ${turn} of ${EXAMPLE_VIEWPOINTS}`;
+          const messages = {
+            connected: `${EXAMPLE_NAME} connected. Choosing the first viewpoint…`,
+            received: `${label} received by the flight API.`,
+            arrived: `${label} reached.`,
+            retry: `${label} rejected. ${reason} Trying another viewpoint.`,
+          };
+          this.setExampleSummary(messages[status], { error: status === 'retry' });
+        },
+      });
+      if (!current()) return;
+      const message = moved
+        ? `${EXAMPLE_VIEWPOINTS} viewpoints recorded. Replay this algorithm flight to watch from the beginning.`
+        : `${EXAMPLE_VIEWPOINTS} camera views recorded. No safe translation was found in this scene.`;
+      this.setExampleSummary(message, { heading: 'Example flight complete', practice: !moved });
+    } catch (error) {
+      if (!current()) return;
+      const stopped = task.controller.signal.aborted;
+      const replayHint = this.algorithmArrivals ? ' Recorded viewpoints are available to replay.' : '';
+      this.setExampleSummary(stopped ? replayHint.trim() || 'The example stopped sending viewpoints.' : `${error.message}${replayHint}`, {
+        heading: stopped ? 'Example stopped' : 'Example could not finish',
+        error: !stopped,
+        practice: !stopped && !this.connection?.error && error.status !== 409,
+      });
+    } finally {
+      if (current()) {
+        this.exampleRun = null;
+        if (this.flight) this.draw();
+      }
+    }
   }
 
   status(message, isError = false) {
@@ -318,8 +473,10 @@ export class SpatialWorkbench {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
         signal: AbortSignal.timeout(5500),
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Local flight API is unavailable.');
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data) {
+        throw new Error(data?.error || 'No flight API responded at this address. Open the local SmartDroneScan server.');
+      }
       return data;
     })();
     connection.request = request;
@@ -328,12 +485,18 @@ export class SpatialWorkbench {
       if (this.connection !== connection || this.flight !== flight || this.controlMode !== 'external') return;
       connection.claim = connection.error = false;
       const { strategy } = data;
+      if (strategy?.status === 'connected' && strategy.id !== connection.strategy?.id) {
+        connection.receivedCommand = false;
+        if (!this.exampleRun) this.exampleSummary = null;
+      }
+      connection.strategy = strategy;
       connection.state = strategy?.status === 'connected'
-        ? `Controller connected · ${strategy.name || 'External strategy'}`
+        ? `Algorithm connected · ${strategy.name || 'External strategy'}`
         : strategy?.status === 'disconnected'
-          ? 'Controller disconnected · waiting for strategy'
-          : 'Bridge ready · waiting for strategy';
+          ? 'Algorithm disconnected'
+          : 'Ready for your program to connect';
       if (data.command && data.command.commandId !== this.lastCommand?.commandId) {
+        connection.receivedCommand = true;
         const { command } = data;
         const stale = command.observationId !== this.observationId || command.runId !== flight.runId;
         this.start(stale ? null : this.gimbalPose(command), command.commandId);
@@ -344,7 +507,9 @@ export class SpatialWorkbench {
       }
     } catch (error) {
       if (this.connection === connection) {
-        connection.state = error.message;
+        connection.state = error.name === 'TimeoutError' || error instanceof TypeError
+          ? 'Could not reach the local flight API. Check the server address and port.'
+          : error.message;
         connection.error = this.dirty = this.replayDirty = connection.claim = true;
         connection.nextSyncTime = performance.now() + 1800;
       }
@@ -464,7 +629,10 @@ export class SpatialWorkbench {
       const { commandId } = this.flight.segment;
       if (this.flight.advance(elapsed)) {
         const model = this.lastCommand?.commandId === commandId;
-        if (model) this.lastCommand = { commandId, status: 'arrived' };
+        if (model) {
+          this.lastCommand = { commandId, status: 'arrived' };
+          this.algorithmArrivals += 1;
+        }
         this.flight.recordCommand(commandId, 'arrived', model ? 'model' : 'workbench');
         this.capture();
         if (!this.demoNext()) {
@@ -484,7 +652,7 @@ export class SpatialWorkbench {
   }
 
   scrub(time) {
-    if (!this.flight || this.flight.segment) return;
+    if (!this.flight || this.flight.segment || this.exampleRun) return;
     this.releaseInputs();
     this.dirty = true;
     this.replayPlaying = false;
@@ -495,7 +663,7 @@ export class SpatialWorkbench {
   }
 
   jump(direction) {
-    if (!this.flight) return;
+    if (!this.flight || this.exampleRun) return;
     if (!direction) {
       this.reviewTime = null;
       this.replayPlaying = false;
@@ -509,14 +677,14 @@ export class SpatialWorkbench {
     if (next !== undefined) this.scrub(next);
   }
 
-  playback() {
-    if (!this.flight || this.flight.segment || !this.flight.segments.length) return;
-    if (this.replayPlaying) {
+  playback({ restart = false } = {}) {
+    if (!this.flight || this.flight.segment || !this.flight.segments.length || this.exampleRun) return;
+    if (this.replayPlaying && !restart) {
       this.replayPlaying = false;
       this.draw();
       return;
     }
-    if (this.reviewTime === null || this.reviewTime >= this.flight.timeSeconds - 1e-5) this.reviewTime = 0;
+    if (restart || this.reviewTime === null || this.reviewTime >= this.flight.timeSeconds - 1e-5) this.reviewTime = 0;
     this.releaseInputs();
     this.dirty = true;
     this.lastTick = null;
@@ -540,7 +708,7 @@ export class SpatialWorkbench {
   async load(input) {
     const file = input.files[0];
     input.value = '';
-    if (!file || !this.flight || this.flight.segment) return;
+    if (!file || !this.flight || this.flight.segment || this.exampleRun) return;
     if (file.size > 1024 * 1024) {
       this.status('Choose a spatial flight replay below 1 MiB.', true);
       return;
@@ -548,7 +716,7 @@ export class SpatialWorkbench {
     const active = this.flight;
     try {
       const data = JSON.parse(await file.text());
-      if (this.flight !== active || this.flight.segment) return;
+      if (this.flight !== active || this.flight.segment || this.exampleRun) return;
       const initial = data?.initialPose;
       const world = initial?.cameraYaw === 0 && initial.cameraPitch === 0 ? this.levelStartWorld : this.world;
       const replay = restoreReplay(data, world, this.metadata);
@@ -556,6 +724,8 @@ export class SpatialWorkbench {
       this.releaseInputs();
       this.stop();
       this.flight = replay;
+      this.algorithmArrivals = replay.commandHistory.filter(({ source, status }) => source === 'model' && status === 'arrived').length;
+      this.exampleSummary = null;
       this.reconstructions = [];
       this.readOnly = true;
       this.reviewTime = 0;
@@ -622,10 +792,11 @@ export class SpatialWorkbench {
     scrubber.max = maxTime;
     scrubber.value = time;
     scrubber.setAttribute('aria-valuetext', `${time.toFixed(2)} seconds of ${maxTime.toFixed(2)}`);
-    scrubber.disabled = byId('play').disabled = Boolean(flight.segment) || !flight.segments.length;
-    byId('previous').disabled = Boolean(flight.segment) || time <= 0;
-    byId('next').disabled = Boolean(flight.segment) || time >= maxTime - 1e-5;
-    byId('latest').disabled = Boolean(flight.segment) || (!this.readOnly && this.reviewTime === null) || (this.readOnly && time >= maxTime);
+    const timelineLocked = Boolean(flight.segment || this.exampleRun);
+    scrubber.disabled = byId('play').disabled = timelineLocked || !flight.segments.length;
+    byId('previous').disabled = timelineLocked || time <= 0;
+    byId('next').disabled = timelineLocked || time >= maxTime - 1e-5;
+    byId('latest').disabled = timelineLocked || (!this.readOnly && this.reviewTime === null) || (this.readOnly && time >= maxTime);
     byId('latest').textContent = this.readOnly ? 'Last frame' : 'Return to live';
     byId('clock').textContent = `${time.toFixed(2)} / ${maxTime.toFixed(2)} s`;
     byId('play').textContent = this.replayPlaying ? 'Pause replay' : 'Play replay';
@@ -633,13 +804,13 @@ export class SpatialWorkbench {
     const piloting = this.canPilot;
     byId('spatialDemo').disabled = Boolean(flight.segment) || !piloting;
     byId('spatialKeyboard').disabled = !piloting;
-    byId('spatialLoad').disabled = byId('openReplay').disabled = Boolean(flight.segment || this.loadingScene);
+    byId('spatialLoad').disabled = byId('openReplay').disabled = Boolean(timelineLocked || this.loadingScene);
     byId('spatialReset').disabled = Boolean(this.loadingScene);
     const gimbal = byId('gimbalToggle');
     const label = this.gimbal ? 'Gimbal on' : 'Gimbal off';
     if (gimbal.textContent !== label) gimbal.textContent = label;
     gimbal.setAttribute('aria-pressed', String(this.gimbal));
-    gimbal.disabled = !this.live || Boolean(flight.segment);
+    gimbal.disabled = !this.live || timelineLocked;
     gimbal.title = this.gimbal ? 'Camera yaw and pitch are independent of the drone body' : 'Camera follows body heading and stays level';
     this.canvases.camera.tabIndex = piloting ? 0 : -1;
     byId('cameraViewport').toggleAttribute('data-pilot', piloting);

@@ -36,8 +36,8 @@ class SpatialReplayBrowserTests(unittest.TestCase):
                     try:
                         page = browser.new_page(viewport={'width': 1280, 'height': 800})
                         page.goto(url + '?mode=external')
-                        page.locator('#connectAlgorithm').click(timeout=15000)
-                        expect(page.locator('#spatialApi')).to_have_text('Bridge ready · waiting for strategy', timeout=15000)
+                        page.get_by_role('button', name='Connect your algorithm').click(timeout=15000)
+                        expect(page.locator('#spatialApi')).to_have_text('Ready for your program to connect', timeout=15000)
                         page.locator('#showObservations').check()
                         state = request('state')
                         attached = request('strategy/attach', {'runId': state['runId'], 'name': 'Replay regression'})

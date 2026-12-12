@@ -143,7 +143,7 @@ class FlightCockpitBrowserTests(unittest.TestCase):
             expect(page.locator('#reconstructionView')).to_be_visible()
 
             live_position = camera.get_attribute('data-position')
-            page.get_by_role('button', name='Import scene').click()
+            page.get_by_role('button', name='Import your scene').click()
             expect(page.locator('#sceneFile')).to_be_visible()
             expect(page.locator('#sceneUpAxis')).to_be_focused()
             page.locator('#sceneUpAxis').press('ArrowDown')
@@ -173,18 +173,20 @@ class FlightCockpitBrowserTests(unittest.TestCase):
             page.get_by_role('button', name='External algorithm').click()
             expect(page.locator('#scene')).to_have_value(selected)
             expect(page.locator('#spatialControls')).to_be_hidden()
-            expect(page.locator('#spatialApi')).to_have_text('Controller disabled')
-            expect(page.get_by_text('Local HTTP', exact=True)).to_be_visible()
+            expect(page.locator('#spatialApi')).to_have_text('Ready for an algorithm')
+            page.get_by_role('button', name='Connect your algorithm').click()
+            page.get_by_text('Connection address and example commands').click()
             expect(page.locator('#bridgeEndpoint code')).to_have_text(re.compile(r'/api/flight/v1/$'))
-            page.get_by_text('Example commands').click()
-            expect(page.get_by_label('Depth clearance')).to_have_value(re.compile(r'python examples/spatial-strategy.py'))
-            expect(page.get_by_label('Panoramic survey')).to_have_value(re.compile(r'--policy examples/survey-strategy.py$'))
-            page.locator('#connectAlgorithm').click()
-            expect(page.locator('#spatialApi')).to_have_text('Bridge ready · waiting for strategy', timeout=10000)
+            expect(page.get_by_label('Python flight client', exact=True)).to_have_value(re.compile(r'examples/spatial-strategy.py --url'))
+            expect(page.get_by_label('Python client with a custom policy file')).to_have_value(re.compile(r'--policy examples/survey-strategy.py$'))
+            expect(page.get_by_role('link', name='Flight API documentation')).to_be_visible()
+            expect(page.locator('#spatialApi')).to_have_text('Ready for your program to connect', timeout=10000)
             state = request('state')
             self.assertEqual(state['controlMode'], 'external')
             strategy = request('strategy/attach', {'runId': state['runId'], 'name': 'Browser regression'})
-            expect(page.locator('#spatialApi')).to_contain_text('Controller connected')
+            expect(page.locator('#spatialApi')).to_contain_text('Algorithm connected · Browser regression')
+            expect(page.locator('#algorithmSummary')).to_contain_text('Waiting for the first viewpoint')
+            expect(page.get_by_role('button', name='Run example algorithm')).to_be_disabled()
             state = request('state')
             command = {
                 'runId': state['runId'], 'observationId': state['observationId'],
@@ -198,17 +200,70 @@ class FlightCockpitBrowserTests(unittest.TestCase):
             self.assertEqual(response['status'], 'queued')
             expect(camera).not_to_have_attribute('data-heading', heading)
             expect(page.locator('#phase')).to_have_text('Live')
+            request('strategy/release', {field: command[field] for field in ('runId', 'strategyId', 'strategyToken')})
+            expect(page.get_by_role('button', name='Replay this algorithm flight')).to_be_enabled()
             page.get_by_role('button', name='Free flight').click()
             expect(page.locator('#phase')).to_have_text('Live')
             expect(page.locator('#scene')).to_have_value(selected)
             expect(page.locator('#spatialControls')).to_be_visible()
             page.get_by_role('button', name='External algorithm').click()
             page.locator('#connectAlgorithm').click()
-            expect(page.locator('#spatialApi')).to_have_text('Bridge ready · waiting for strategy', timeout=10000)
+            expect(page.locator('#spatialApi')).to_have_text('Ready for your program to connect', timeout=10000)
             self.assertNotEqual(request('state')['runId'], command['runId'])
             with self.assertRaises(HTTPError) as stale_command:
                 request('commands', command)
             self.assertEqual(stale_command.exception.code, 409)
+
+    def test_browser_example_sends_real_viewpoints_and_can_replay_from_the_top_action(self):
+        from playwright.sync_api import expect
+
+        with self.workbench() as (page, request):
+            expect(page.locator('#phase')).to_have_text('Live', timeout=20000)
+            page.get_by_role('button', name='External algorithm').click()
+            example = page.get_by_role('button', name='Run example algorithm')
+            replay_button = page.get_by_role('button', name='Replay this algorithm flight')
+            expect(example).to_be_visible()
+            expect(page.get_by_role('button', name='Connect your algorithm')).to_be_visible()
+            expect(page.get_by_role('button', name='Import your scene')).to_be_visible()
+            expect(replay_button).to_be_disabled()
+            protocol = []
+            page.on('response', lambda response: protocol.append((response.url, response.status))
+                    if '/api/flight/v1/' in response.url and response.request.method == 'POST' else None)
+            example.click()
+            expect(page.locator('#spatialApi')).to_have_text('Example flight complete', timeout=45000)
+            expect(page.locator('#algorithmSummary')).to_contain_text('6 viewpoints recorded')
+            expect(replay_button).to_be_enabled()
+            endpoints = [(url.split('/api/flight/v1/')[1], status) for url, status in protocol]
+            self.assertIn(('strategy/attach', 201), endpoints)
+            self.assertIn(('strategy/release', 200), endpoints)
+            self.assertGreaterEqual(endpoints.count(('commands', 202)), 6)
+            flight = request('replay')
+            self.assertEqual(len(flight['segments']), 6)
+            self.assertEqual(sum(record['source'] == 'model' and record['status'] == 'arrived'
+                                 for record in flight['commandHistory']), 6)
+            self.assertTrue(any(
+                segment['from']['position'] != segment['to']['position'] and
+                segment['from']['cameraPitch'] != segment['to']['cameraPitch'] and
+                segment['from']['cameraYaw'] != segment['to']['cameraYaw']
+                for segment in flight['segments']
+            ))
+            slider = page.locator('#scrubber')
+            end = float(slider.get_attribute('max'))
+            replay_button.click()
+            expect(page.locator('#phase')).to_have_text('Replay')
+            self.assertLess(float(slider.input_value()), end)
+            expect(page.locator('#play')).to_have_text('Pause replay')
+            expect(page.locator('#play')).to_have_text('Play replay', timeout=15000)
+            self.assertAlmostEqual(float(slider.input_value()), end, places=8)
+            page.locator('#latest').click()
+            strategy = request('strategy/attach', {'runId': flight['runId'], 'name': 'Follow-up controller'})
+            expect(page.locator('#spatialApi')).to_have_text('Algorithm connected · Follow-up controller')
+            expect(page.locator('#algorithmSummary')).to_contain_text('Waiting for the first viewpoint')
+            expect(replay_button).to_be_disabled()
+            request('strategy/release', {
+                'runId': flight['runId'], 'strategyId': strategy['id'], 'strategyToken': strategy['strategyToken'],
+            })
+            expect(replay_button).to_be_enabled()
 
     def test_bare_url_opens_3d_catalog_default_and_lists_other_scenes(self):
         from playwright.sync_api import expect

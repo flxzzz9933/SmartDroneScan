@@ -4,7 +4,9 @@ The local Python server relays decisions between a controller and the browser's 
 
 ## Start a session
 
-Run `python3 serve_workbench.py --port 8000` from the repository root. Open the [External algorithm workbench](http://127.0.0.1:8000/?mode=external), select a scene, and click **Enable controller**. Keep the browser open while the controller runs. Free flight uses local keyboard controls.
+Run `python3 serve_workbench.py --port 8000` from the repository root. Open the [External algorithm workbench](http://127.0.0.1:8000/?mode=external), select a scene, and click **Connect your algorithm**. Keep the browser open while the controller runs. **Connection address and example commands** shows the address for this tab. The status stays at **Waiting for the first viewpoint** until the attached program submits a command. Click **Replay this algorithm flight** when the program finishes.
+
+**Run example algorithm** starts a six-viewpoint browser client using the same attachment, observation, command, heartbeat, and release endpoints. The example chooses viewpoints from the selected scene's live depth.
 
 | Method and path | Purpose |
 | --- | --- |

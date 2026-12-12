@@ -725,6 +725,7 @@ function loadSample() {
   }, { sample: true });
 }
 sampleButton.addEventListener("click", loadSample);
+byId("examplePracticeScene").addEventListener("click", loadSample);
 clearScene.addEventListener("click", async () => {
   if (imported?.selection === importedId) {
     if (spatial.active) spatial.close();
@@ -734,7 +735,7 @@ clearScene.addEventListener("click", async () => {
   candidateFile = savedBrowserFile = null;
   sceneFile.value = navigationFile.value = "";
   clearScene.hidden = true;
-  importMessage("Files stay in this browser.");
+  importMessage("Choose a self-contained GLB. A navigation JSON is optional. Files stay in this browser.");
   if (selectedScene !== importedId) return populateScenes();
   pause();
   runs = [];

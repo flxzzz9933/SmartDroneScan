@@ -1,7 +1,10 @@
 """Serve the workbench and an optional local scene catalog on IPv4 loopback."""
 
 import argparse
+from contextlib import closing
 from dataclasses import dataclass
+from errno import EADDRINUSE
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -11,6 +14,7 @@ import re
 import shutil
 import struct
 from urllib.parse import urlsplit
+import webbrowser
 
 from flight_bridge import FlightBridge, FlightError, MAX_BODY, PREFIX, SCHEMA, require
 
@@ -25,13 +29,14 @@ SCENE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\Z')
 UNSUPPORTED_GLB_EXTENSIONS = {'KHR_draco_mesh_compression', 'EXT_meshopt_compression', 'KHR_texture_basisu'}
 CATALOG_META = b'<meta name="smartdronescan-scene-library" content="">'
 FLIGHT_META = b'<meta name="smartdronescan-flight-api" content="">'
+FLIGHT_API_META = b'<meta name="smartdronescan-flight-api" content="./api/flight/v1/">'
 STATIC_FILES = {
     '/': ('index.html', 'text/html; charset=utf-8'),
     '/index.html': ('index.html', 'text/html; charset=utf-8'),
     '/styles.css': ('styles.css', 'text/css; charset=utf-8'),
     **{f'/{name}.mjs': (f'{name}.mjs', 'text/javascript; charset=utf-8') for name in (
         'app', 'simulator', 'scene-model', 'scene-navigation', 'view-renderers',
-        'spatial-flight', 'spatial-geometry', 'spatial-workbench', 'gaussian-reconstruction',
+        'spatial-flight', 'spatial-geometry', 'spatial-workbench', 'gaussian-reconstruction', 'example-algorithm',
     )},
     **{f'/vendor/{name}.js': (f'vendor/{name}.js', 'text/javascript; charset=utf-8') for name in (
         'three.module', 'GLTFLoader', 'BufferGeometryUtils',
@@ -205,11 +210,13 @@ def load_catalog(manifest, asset_roots=(), default_scene=None):
 
 
 class WorkbenchServer(ThreadingHTTPServer):
-    def __init__(self, port, catalog, reconstruction_root=None):
+    def __init__(self, port, catalog, reconstruction_root=None, *, exclusive_port=False):
+        if exclusive_port and os.name == 'nt':
+            self.allow_reuse_address = False
         self.catalog_json = json.dumps(catalog.response(), ensure_ascii=False).encode('utf-8')
         self.assets = catalog.asset_routes()
         self.index = (WORKBENCH / 'index.html').read_bytes()
-        self.index = self.index.replace(FLIGHT_META, b'<meta name="smartdronescan-flight-api" content="./api/flight/v1/">', 1)
+        self.index = self.index.replace(FLIGHT_META, FLIGHT_API_META, 1)
         self.flight = FlightBridge(reconstruction_root)
         if catalog.scenes:
             if CATALOG_META not in self.index:
@@ -333,6 +340,32 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
+def running_catalog(port):
+    """Identify the local workbench before offering to open a port that is already occupied."""
+    try:
+        with closing(HTTPConnection('127.0.0.1', port, timeout=2)) as connection:
+            connection.request('GET', '/')
+            response = connection.getresponse()
+            html = response.read(128 * 1024)
+            if response.status != 200 or FLIGHT_API_META not in html or b'<title>SmartDroneScan</title>' not in html:
+                return None
+            connection.request('GET', '/api/scenes')
+            response = connection.getresponse()
+            if response.status == 200:
+                return json.loads(response.read(MAX_MANIFEST_BYTES))
+    except (OSError, HTTPException, ValueError):
+        return None
+
+
+def open_workbench(port, open_browser):
+    url = f'http://127.0.0.1:{port}/'
+    if open_browser:
+        try:
+            webbrowser.open(url)
+        except (OSError, webbrowser.Error):
+            print(f'Open {url} in your browser.', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8000)
@@ -340,10 +373,14 @@ def main():
     parser.add_argument('--asset-root', type=Path, action='append', help='Authorized directory for local assets. May be repeated.')
     parser.add_argument('--default-scene', help='Scene ID to open on startup.')
     parser.add_argument('--reconstruction-root', type=Path, help='Local directory from which a mapper may publish Gaussian PLY snapshots.')
+    parser.add_argument('--launch', action='store_true', help='Open the workbench and reuse a matching local server if it is already running.')
+    parser.add_argument('--no-browser', action='store_true', help='Skip opening a browser when using --launch.')
     args = parser.parse_args()
-    manifest = args.manifest or os.environ.get('SMARTDRONESCAN_DATASET_MANIFEST')
-    if not manifest:
-        manifest = next((path for path in (WORKBENCH / '.local-scenes.json', WORKBENCH / 'simulator_app/web/scenes.json') if path.is_file()), None)
+    manifest = args.manifest
+    if not manifest and not args.launch:
+        manifest = os.environ.get('SMARTDRONESCAN_DATASET_MANIFEST') or next(
+            (path for path in (WORKBENCH / '.local-scenes.json', WORKBENCH / 'simulator_app/web/scenes.json') if path.is_file()), None,
+        )
     try:
         if not manifest and (args.asset_root or args.default_scene):
             parser.error('Set --manifest to configure dataset roots or a default scene.')
@@ -351,8 +388,20 @@ def main():
         reconstruction_root = args.reconstruction_root.resolve(strict=True) if args.reconstruction_root else None
         if reconstruction_root is not None and not reconstruction_root.is_dir():
             parser.error('The reconstruction root must be a directory.')
-        with WorkbenchServer(args.port, catalog, reconstruction_root) as server:
+        try:
+            server = WorkbenchServer(args.port, catalog, reconstruction_root, exclusive_port=args.launch)
+        except OSError as error:
+            if not args.launch or error.errno not in (EADDRINUSE, 10048):
+                raise
+            existing = running_catalog(args.port)
+            if existing is None or existing != catalog.response() or reconstruction_root is not None:
+                parser.error(f'Port {args.port} is already in use. Choose another with --port.')
+            print(f'SmartDroneScan is already running at http://127.0.0.1:{args.port}/', flush=True)
+            open_workbench(args.port, not args.no_browser)
+            return
+        with server:
             print(f'SmartDroneScan at http://127.0.0.1:{server.server_port}/ ({len(catalog.scenes)} local scenes)', flush=True)
+            open_workbench(server.server_port, args.launch and not args.no_browser)
             server.serve_forever()
     except (ValueError, OSError) as error:
         parser.error(str(error))

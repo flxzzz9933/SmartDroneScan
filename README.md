@@ -2,33 +2,49 @@
 
 SmartDroneScan is a 3D drone simulator for testing next-best-view policies in indoor scenes. Fly with the keyboard or run your own controller in a separate process. The simulator checks each path against the scene geometry and returns RGB, sparse depth, and the actual camera pose. A shared timeline links the flight map, external 3D Gaussian reconstruction, drone camera, and source scene.
 
-![Inspection Lab replay with the flight map, first-person camera, ground-truth scene, and the reconstruction window awaiting an external result](docs/media/spatial-flight.png)
+![Completed six-viewpoint algorithm flight in Inspection Lab with its route, first-person camera, ground-truth scene, and replay controls](docs/media/spatial-flight.png)
 
 Open the [Inspection Lab flight replay](examples/inspection-lab-flight.json) from the repository. Select **Inspection Lab** in **Free flight**, choose **Open replay**, and click **Play replay**.
 
 ## Fly a 3D scene
 
-From the repository root, start the local server with Python 3.11 or later.
+On Windows, double-click [Launch-SmartDroneScan.cmd](Launch-SmartDroneScan.cmd) to start Inspection Lab and open it in your browser. It uses your installed Python 3.11 or later and reuses a matching workbench already on port 8000. Keep its window open while flying.
+
+From a terminal on any platform, start the local server from the repository root.
 
 ```bash
 python3 serve_workbench.py --port 8000
 ```
 
-Open the [workbench](http://127.0.0.1:8000/). With no dataset configured, the bundled **Inspection Lab** opens automatically. Select **Free flight** and use **Focus flight controls** to fly with the keys shown in the Drone camera. **Demo flight** runs a short example route. To use a local policy, select **External algorithm** and click **Enable controller**. Keep that tab open. Run either example from a second terminal.
+Open the [workbench](http://127.0.0.1:8000/). With no dataset configured, the bundled **Inspection Lab** opens automatically. Select **Free flight** and use **Focus flight controls** to fly with the keys shown in the Drone camera. **Demo flight** runs a short manual-mode route.
+
+### Try an algorithm from the workbench
+
+Open **External algorithm**, choose a scene, and click **Run example algorithm**. The browser's depth survey uses the same HTTP session and viewpoint commands as an independent controller. It chooses six viewpoints from live depth, and the simulator checks each path before moving. The panel shows the connection, accepted or rejected actions, and completion. Click **Replay this algorithm flight** to watch from the beginning. **Export replay** saves the flight as JSON and **Open replay** loads it on the matching scene.
+
+### Connect your own algorithm
+
+In **External algorithm**, click **Connect your algorithm** and keep the workbench tab open. Use the exact address under **Connection address and example commands**. Start your program in a separate terminal and check that its name appears in the workbench. A connected program starts the drone moving when it sends its first valid viewpoint.
 
 ```bash
 python3 examples/spatial-strategy.py --url http://127.0.0.1:8000 --steps 6 --replay flight.json
 python3 examples/spatial-strategy.py --url http://127.0.0.1:8000 --steps 6 --policy examples/survey-strategy.py
 ```
 
-On Windows, use `py -3.11` in place of `python3`. **Depth clearance** uses sparse depth to choose positions with room to move and saves a replay in `flight.json`. **Panoramic survey** takes successive headings at the same position. The workbench displays the running strategy's name. Let the first example finish before starting the second, or reset and enable a fresh run to compare both from the same starting pose. Click **Play replay** or scrub the timeline to inspect a recorded flight. To reopen a recording, select the same scene and use **Open replay**.
+On Windows, use `py -3.11` in place of `python3`. **Depth clearance** uses sparse depth to choose positions with room to move and saves a replay in `flight.json`. **Panoramic survey** takes successive headings at the same position. Let the first program finish before starting the second. To compare from the same starting pose, use **Reset flight** and reconnect before starting the next program.
 
 Pass `--policy /path/to/my_policy.py` to run a Python file that defines `choose_viewpoints(state, turn)`, or implement the HTTP interface in any language. [Spatial flight API](docs/spatial-flight-api.md)
 
 ## Fly your own scene
 
-- **Single GLB.** Click **Import scene**, choose the up axis, and open a self-contained `.glb` file. The browser reads the file locally. Use embedded textures and a GLB up to 160 MiB with Draco, meshopt, and Basis/KTX2 compression disabled. **Open Inspection Lab** exercises the same import path with the [bundled model](examples/inspection-lab.glb).
+- **Single GLB.** Click **Import your scene**, choose the up axis, and open a self-contained `.glb` file. You can also supply a navigation JSON. The browser reads the files locally. Use embedded textures and a GLB up to 160 MiB with Draco, meshopt, and Basis/KTX2 compression disabled. **Open Inspection Lab** exercises the same import path with the [bundled model](examples/inspection-lab.glb).
 - **Local scan collection.** Start with `python3 serve_workbench.py --port 8000 --manifest /path/to/scenes.json` and select a scan in **Scene**. The server accepts the original SmartDroneScan `simulator_app/web/scenes.json` for an installed Replica collection or a `smartdronescan-dataset-v1` manifest you create for your own GLBs. See the [scene catalog schema and examples](docs/simulator-api.md#serve-a-dataset-catalog).
+
+From PowerShell, pass your original Replica project location to the launcher. Use `--reconstruction-root "D:\Mapper Output"` to enable local mapper snapshots. If that port is serving a different catalog or you are starting with a reconstruction root, choose an available port.
+
+```powershell
+.\Launch-SmartDroneScan.cmd --manifest "D:\SmartDroneScan Research\simulator_app\web\scenes.json" --asset-root "D:\SmartDroneScan Research" --default-scene replica-room_0 --port 8001
+```
 
 ## View a 3D Gaussian reconstruction
 
