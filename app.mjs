@@ -36,10 +36,10 @@ const lanes = [
   { id: "b", label: "Strategy B", view: "gain", route: "astar", palette: { route: "#ffd086", observed: "#69553a", visible: "#9a7346" } },
 ];
 const mapView = { zoom: 1, follow: false, center: null, panX: 0, panY: 0 };
-const viewDefaults = { angle: -.56, zoom: 1, center: null };
+const viewDefaults = { angle: -.56, zoom: 1.14, center: null };
 const observedView = { ...viewDefaults, follow: false };
 const overviewView = { ...viewDefaults, follow: false };
-const reconstructionDefaults = { ...viewDefaults, pitch: .29 };
+const reconstructionDefaults = { ...viewDefaults, zoom: 1, pitch: .29 };
 const reconstructionOrbit = { ...reconstructionDefaults };
 const reconstructionCutaway = byId("reconstructionCutaway");
 const initialMode = new URLSearchParams(location.search).get("mode");
@@ -89,9 +89,9 @@ function showReconstruction() {
   byId("reconstructionEmpty").firstElementChild.textContent =
     reconstructionLoading ? "Loading Gaussian reconstruction…" : "Waiting for RGB-D observations";
   byId("reconstructionEmpty").lastElementChild.textContent = mode === "grid"
-    ? "Open Free flight or External algorithm to view Gaussian reconstructions."
+    ? "Open Free flight or Benchmark to view Gaussian reconstructions."
     : "Fly to a visible surface or open a Gaussian PLY from an external mapper.";
-  byId("reconstructionTools").hidden = mode === "grid" || observation;
+  byId("showMapper").hidden = byId("reconstructionTools").hidden = mode === "grid" || observation;
   byId("reconstructionStatus").hidden = mode === "grid" || observation;
   byId("clearReconstruction").hidden = !importedReconstruction;
   if (!reconstructionCanvas.hidden) reconstructionRenderer.draw({ ...reconstructionOrbit, cutaway: reconstructionCutaway.checked });
@@ -867,7 +867,7 @@ for (const button of document.querySelectorAll("[data-exitfullscreen]")) {
 }
 
 byId("export").addEventListener("click", () => {
-  const output = spatial.active ? spatial.flight.replay() : {
+  const output = spatial.active ? spatial.exportReplay() : {
     schema: "smartdronescan-comparison-v1",
     ...(activeMesh() ? { navigationTransform: activeMesh().navigation.transform, sceneSource: activeMesh().source } : {}),
     runs: runs.map((run, index) => ({ strategy: lanes[index].label, ...run })),

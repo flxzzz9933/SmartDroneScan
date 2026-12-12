@@ -4,9 +4,15 @@ The local Python server relays decisions between a controller and the browser's 
 
 ## Start a session
 
-Run `python3 serve_workbench.py --port 8000` from the repository root. Open the [External algorithm workbench](http://127.0.0.1:8000/?mode=external), select a scene, and click **Connect your algorithm**. Keep the browser open while the controller runs. **Connection address and example commands** shows the address for this tab. The status stays at **Waiting for the first viewpoint** until the attached program submits a command. Click **Replay this algorithm flight** when the program finishes.
+Run `python3 serve_workbench.py --port 8000` from the repository root. On Windows, use `py -3.11` in place of `python3`. Open [Benchmark](http://127.0.0.1:8000/?mode=external), select a scene, and click **Connect your algorithm**. Keep the browser visible while the controller runs. Copy the command for your port, or run the following example in another terminal from the repository root.
 
-**Run example algorithm** starts a fresh six-viewpoint survey using the same attachment, observation, command, heartbeat, and release endpoints. **Try a waypoint recipe in this browser** runs editable relative moves through the same protocol. Its numeric JSON fields are `forward`, `right`, and `up` in metres, and `bodyTurn`, `cameraTurn`, and `cameraTilt` in degrees.
+```bash
+python3 examples/spatial-strategy.py --url http://127.0.0.1:8000 --policy examples/body-only.py --steps 6 --replay flight.json --metrics flight.csv
+```
+
+The [body-only policy](../examples/body-only.py) selects a clear depth sector or turns in place after a low-gain observation. It sends only position and body heading. For a fixed camera, switch **Gimbal** off before connecting. After the client releases control, click **Play replay**. Use **Reset** and reconnect for a fresh comparison.
+
+**Preview** shows a validated next viewpoint. **Step** flies one decision. **Run NBV** continues a partial survey to 12 arrivals through the same HTTP protocol. Under **Connect your algorithm**, expand **Try a waypoint recipe in this browser** to run editable relative moves. Its numeric JSON fields are `forward`, `right`, and `up` in metres, and `bodyTurn`, `cameraTurn`, and `cameraTilt` in degrees.
 
 | Method and path | Purpose |
 | --- | --- |
@@ -15,7 +21,7 @@ Run `python3 serve_workbench.py --port 8000` from the repository root. Open the 
 | `POST /api/flight/v1/strategy/heartbeat` | Keep the strategy attachment live. |
 | `POST /api/flight/v1/strategy/release` | Disconnect the strategy and release the run for another process. |
 | `POST /api/flight/v1/commands` | Submit one absolute target pose for that observation. |
-| `GET /api/flight/v1/replay` | Get the session's recorded trajectory and command history. |
+| `GET /api/flight/v1/replay` | Get the session's recorded trajectory, command history and per-observation metrics. |
 | `POST /api/flight/v1/reconstructions` | Publish a Gaussian snapshot for an observation from the current run. |
 
 ## Control loop
@@ -43,6 +49,8 @@ Use the values from the current state before choosing a target. The values below
 }
 ```
 
+Both camera angles are optional. Each omitted angle keeps its value from the current observation. When `gimbalEnabled` is false, the bridge validates any supplied angles and sets both to zero. A body-only client still must supply the current run, observation and strategy fields with its position and body yaw.
+
 ## Frames and units
 
 | Value | Convention |
@@ -60,6 +68,27 @@ Use the values from the current state before choosing a target. The values below
 To turn a depth sample at column `u` and row `v` into a world point, multiply `forward + ((u - cx) / fx) * right + ((cy - v) / fy) * up` by the sample value, then add `camera.position`. Use `fx`, `fy`, `cx`, and `cy` from `camera.depth` for depth, and from `camera.intrinsics` for the RGB image. Pixel coordinates begin at the upper-left pixel center at `(0, 0)`. The sparse depth uses the first mesh intersection and treats surfaces as opaque.
 
 State also includes scene identity, flight bounds, the drone radius, and `scene.flightDomain`. Its `min` and `max` are the horizontal envelope of the map. The browser checks the full swept segment against scene triangles and supported floor cells inside this envelope. Enclosed Replica entries also check for surfaces above and below the sampled path. Each command requests a straight segment of up to 8 m, with translation and rotation interpolated over the same time interval. Compose longer routes with multiple accepted decisions.
+
+## Per-observation metrics
+
+Read `state.metrics` for the current observation and `replay.metrics` for the full run. **Export replay** and the CLI's `--replay` save the JSON. The CLI's `--metrics` writes the same rows to CSV, including observations recorded before the current client attached. A fresh run with six arrivals has seven rows including the launch pose. A rejected target adds no observation.
+
+| Field | Meaning |
+| --- | --- |
+| `observationId`, `timeSeconds` | Zero-based observation number and capture time in simulated seconds. |
+| `distanceM` | Cumulative 3D translation in metres. A turn in place adds zero. |
+| `depthHits` | Valid sparse depth samples in this frame, at most 144. |
+| `newVoxels` | Distinct surface cells first observed in this frame. |
+| `observedVoxels` | Cumulative distinct surface cells hit by depth samples. |
+| `voxelSizeM` | Edge length of a measurement cell, 0.15 m. |
+
+Compare counts at matched travel distances or observation budgets on the same scene and starting pose. They depend on sampling density and do not measure reconstruction accuracy or the fraction of the scene covered.
+
+### Compare exported flights offline
+
+Run `python3 examples/compare-flights.py baseline.json candidate.json` with two or more replay files. The tool checks the scene fingerprint, initial body and camera pose, voxel size and launch observation. It compares all flights at the shortest completed step count. Use `--steps 4` to choose an earlier shared step.
+
+The table follows input order. Images include the launch view. Added voxels count only cells first seen after launch. Read travel distance and simulated time alongside the gain because the same number of steps can involve different distances. The counts do not measure ground-truth coverage.
 
 ## Replay and scene data
 
@@ -81,8 +110,8 @@ For each snapshot, write a finished binary little-endian Gaussian PLY with a dis
 }
 ```
 
-`POST /api/flight/v1/reconstructions` returns HTTP 201 and a `url` scoped to the active run. The server uses the time associated with the observation, and the workbench displays the latest published snapshot at or before the timeline position. Preserve each snapshot file after publishing so earlier timeline positions remain available. Up to 120 snapshots per run are accepted. The PLY renderer uses base spherical-harmonic color, log-scale, quaternion rotation, and opacity from each Gaussian. The replay JSON records the flight and command history. PLY snapshots can be imported separately in window 2.
+`POST /api/flight/v1/reconstructions` returns HTTP 201 and a `url` scoped to the active run. The server uses the time associated with the observation, and the workbench displays the latest published snapshot at or before the timeline position. Preserve each snapshot file after publishing so earlier timeline positions remain available. Up to 120 snapshots per run are accepted. The PLY renderer uses base spherical-harmonic color, log-scale, quaternion rotation, and opacity from each Gaussian. The replay JSON records the flight and command history. Import PLY snapshots separately under **Reconstruction → Options → Gaussian PLY**.
 
-For a working controller, run the Python example with `--help` or follow the quick start. Its `--policy` option calls `choose_viewpoints(state, turn)`, where `turn` is the zero-based decision number in this process. Yield one or more dictionaries with `position`, `bodyYaw`, `cameraYaw`, and `cameraPitch`. The CLI adds the current run, observation, and attachment identifiers before sending the command. Add these identifiers yourself when calling HTTP directly. The example tries poses in order when the simulator rejects a candidate. Set `STRATEGY_NAME` in the policy file to control the label shown in the browser. [Python controller](../examples/spatial-strategy.py), [panoramic policy](../examples/survey-strategy.py), [quick start](../README.md#fly-a-3d-scene)
+For a working controller, run the Python example with `--help` or follow the quick start. Its `--policy` option calls `choose_viewpoints(state, turn)`, where `turn` is the zero-based decision number in this process. Yield one or more dictionaries with `position` and `bodyYaw`. Include `cameraYaw` and `cameraPitch` to steer the gimbal. The CLI adds the current run, observation, and attachment identifiers before sending the command. Add these identifiers yourself when calling HTTP directly. The example tries poses in order when the simulator rejects a candidate. Set `STRATEGY_NAME` in the policy file to control the label shown in the browser. [Python controller](../examples/spatial-strategy.py), [panoramic policy](../examples/survey-strategy.py), [quick start](../README.md#fly-a-3d-scene)
 
 The [scene catalog and grid comparison API](simulator-api.md) explains local datasets, scene units, mesh format constraints, and the optional two-dimensional baseline.

@@ -237,9 +237,9 @@ export class SpatialFlight {
   plan(command, commandId = null) {
     if (this.segment) return { reason: 'A flight command is already in progress.' };
     if (this.segments.length >= MAX_MOVES) return { reason: 'This run has reached its 300-command limit.' };
-    const { position, bodyYaw, cameraYaw, cameraPitch } = command;
+    const { position, bodyYaw, cameraYaw = this.pose.cameraYaw, cameraPitch = this.pose.cameraPitch } = command;
     if (!position || !coordinates.every((axis) => finite(position[axis])) ||
-      ![bodyYaw, cameraYaw, cameraPitch].every(finite)) return { reason: 'Provide a finite XYZ position and all three yaw/pitch angles.' };
+      ![bodyYaw, cameraYaw, cameraPitch].every(finite)) return { reason: 'Provide finite XYZ, body yaw and any optional camera angles.' };
     if (Math.abs(bodyYaw) > Math.PI || Math.abs(cameraYaw) > Math.PI || Math.abs(cameraPitch) > PITCH_LIMIT) {
       return { reason: 'Yaw must be within ±π radians and camera pitch within ±80°.' };
     }
@@ -279,7 +279,7 @@ export class SpatialFlight {
     return {
       schema: REPLAY_SCHEMA, runId: this.runId, scene: this.scene, initialPose: this.start,
       recordedThroughSeconds: this.recordedThroughSeconds ?? this.timeSeconds,
-      segments: this.segments, commandHistory: this.commandHistory,
+      segments: this.segments, commandHistory: this.commandHistory, metrics: this.metrics ?? [],
     };
   }
 

@@ -37,8 +37,10 @@ class SpatialReplayBrowserTests(unittest.TestCase):
                         page = browser.new_page(viewport={'width': 1280, 'height': 800})
                         page.goto(url + '?mode=external')
                         page.get_by_role('button', name='Connect your algorithm').click(timeout=15000)
-                        expect(page.locator('#spatialApi')).to_have_text('Ready for your program to connect', timeout=15000)
+                        expect(page.locator('#spatialApi')).to_have_text('Waiting for your program', timeout=15000)
+                        page.locator('[popovertarget="splatOptions"]').click()
                         page.locator('#showObservations').check()
+                        page.keyboard.press('Escape')
                         state = request('state')
                         attached = request('strategy/attach', {'runId': state['runId'], 'name': 'Replay regression'})
                         position = state['pose']['position']
@@ -51,7 +53,11 @@ class SpatialReplayBrowserTests(unittest.TestCase):
                         readout = page.locator('#viewerInfo')
                         expect(readout).to_contain_text('2 viewpoints', timeout=10000)
 
+                        request('strategy/release', {
+                            'runId': state['runId'], 'strategyId': attached['id'], 'strategyToken': attached['strategyToken'],
+                        })
                         slider = page.locator('#scrubber')
+                        expect(slider).to_be_enabled()
                         end = slider.get_attribute('max')
                         self.assertNotAlmostEqual(float(end) * 1000, round(float(end) * 1000), places=5)
                         canvases = page.locator('#fourViews canvas')

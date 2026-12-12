@@ -1,4 +1,6 @@
 from contextlib import redirect_stdout
+import csv
+from tempfile import TemporaryDirectory
 from io import StringIO
 from pathlib import Path
 from runpy import run_path
@@ -41,3 +43,37 @@ class PolicyCliTests(unittest.TestCase):
         self.assertEqual(client.sent, [
             ('commands', {**pose, **client.lease, 'runId': 'active-run', 'observationId': 4}),
         ])
+
+    def test_body_only_policy_uses_depth_and_changes_direction_after_low_gain(self):
+        examples = Path(__file__).resolve().parents[1] / 'examples'
+        load = run_path(str(examples / 'spatial-strategy.py'))['load_policy']
+        name, choose = load(examples / 'body-only.py')
+        self.assertIn('body only', name)
+        origin = {'x': 0, 'y': 1, 'z': 0}
+        depth = {'width': 3, 'height': 3, 'cx': 1, 'fx': 1, 'values': [1.] * 9}
+        state = {
+            'camera': {'depth': depth, 'forward': {'x': 1, 'z': 0}, 'right': {'x': 0, 'z': 1}},
+            'pose': {'position': origin, 'bodyYaw': 0}, 'scene': {'bodyRadius': .1},
+            'metrics': {'newVoxels': 20, 'depthHits': 50},
+        }
+        move, scan = choose(state, 0)
+        self.assertEqual(move, {'position': {**origin, 'x': .48}, 'bodyYaw': 0})
+        self.assertEqual(set(scan), {'position', 'bodyYaw'})
+        self.assertEqual(scan['position'], origin)
+        self.assertGreater(scan['bodyYaw'], 0)
+        state['metrics']['newVoxels'] = 0
+        self.assertEqual(list(choose(state, 1)), [scan, move])
+        depth['values'] = [None] * 9
+        self.assertEqual(list(choose(state, 2)), [scan])
+
+    def test_metrics_csv_includes_initial_and_subsequent_observations(self):
+        example = Path(__file__).resolve().parents[1] / 'examples' / 'spatial-strategy.py'
+        export = run_path(str(example))['export_metrics']
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'metrics.csv'
+            with self.assertRaisesRegex(ValueError, 'did not record metrics'):
+                export(path, {})
+            self.assertFalse(path.exists())
+            export(path, {'metrics': [{'observationId': 0, 'newVoxels': 12}, {'observationId': 1, 'newVoxels': 3}]})
+            with path.open(encoding='utf-8', newline='') as file:
+                self.assertEqual(list(csv.reader(file)), [['observationId', 'newVoxels'], ['0', '12'], ['1', '3']])

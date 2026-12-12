@@ -131,7 +131,7 @@ class FlightBridge:
         with self.lock:
             self.expire_strategy()
             if endpoint == 'state':
-                require(self.state is not None, 'Enable the controller in External algorithm first.', HTTPStatus.NOT_FOUND)
+                require(self.state is not None, 'Open Benchmark and click Connect your algorithm first.', HTTPStatus.NOT_FOUND)
                 return {
                     **self.state, **self.context(), 'connected': self.connected(), 'readyForCommand': self.ready(),
                     **({'lastCommand': {'commandId': self.pending['commandId'], 'status': 'queued'}} if self.pending else {}),
@@ -146,7 +146,14 @@ class FlightBridge:
         with self.lock:
             self.expire_strategy()
             if endpoint == 'commands':
+                # Resolve omitted axes at the published observation, never at replay time.
+                # Still validate explicit values even with the gimbal switched off.
+                observation = self.state or {}
+                pose = observation.get('pose') or {}
+                data = {**{axis: pose.get(axis, 0) for axis in ('cameraYaw', 'cameraPitch')}, **data}
                 validate_command(data)
+                if observation.get('gimbalEnabled') is False:
+                    data.update(cameraYaw=0, cameraPitch=0)
                 require(self.ready(), 'The workbench is busy or the flight tab is disconnected.', HTTPStatus.CONFLICT)
                 require(data['runId'] == self.state['runId'] and
                         type(data['observationId']) is int and data['observationId'] == self.state['observationId'],

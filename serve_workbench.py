@@ -218,14 +218,24 @@ class WorkbenchServer(ThreadingHTTPServer):
             self.allow_reuse_address = False
         self.catalog_json = json.dumps(catalog.response(), ensure_ascii=False).encode('utf-8')
         self.assets = catalog.asset_routes()
-        self.index = (WORKBENCH / 'index.html').read_bytes()
-        self.index = self.index.replace(FLIGHT_META, FLIGHT_API_META, 1)
+        self.has_catalog = bool(catalog.scenes)
+        self.render_index()  # Validate both markers before opening a port.
         self.flight = FlightBridge(reconstruction_root)
-        if catalog.scenes:
-            if CATALOG_META not in self.index:
-                raise ValueError('Could not find the scene-library marker in index.html.')
-            self.index = self.index.replace(CATALOG_META, b'<meta name="smartdronescan-scene-library" content="./api/scenes">', 1)
         super().__init__(('127.0.0.1', port), WorkbenchHandler)
+
+    def render_index(self):
+        # HTML and modules must come from the same checkout after an update.
+        index = (WORKBENCH / 'index.html').read_bytes()
+        if FLIGHT_META not in index:
+            raise ValueError('Could not find the flight API marker in index.html.')
+        index = index.replace(FLIGHT_META, FLIGHT_API_META, 1)
+        if self.has_catalog:
+            if CATALOG_META not in index:
+                raise ValueError('Could not find the scene-library marker in index.html.')
+            index = index.replace(CATALOG_META, b'<meta name="smartdronescan-scene-library" content="./api/scenes">', 1)
+        return index
+
+    index = property(render_index)
 
 
 class WorkbenchHandler(BaseHTTPRequestHandler):
@@ -284,7 +294,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if path is None:
             return
         if path in ('/', '/index.html'):
-            self.send_bytes(self.server.index, 'text/html; charset=utf-8', include_body)
+            try:
+                index = self.server.index
+            except (OSError, ValueError):
+                self.send_error(503, 'Workbench files are updating. Reload the page.')
+                return
+            self.send_bytes(index, 'text/html; charset=utf-8', include_body)
         elif path.startswith(PREFIX):
             try:
                 endpoint = path[len(PREFIX):]

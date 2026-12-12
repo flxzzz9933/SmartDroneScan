@@ -1,11 +1,11 @@
 :root {
   color-scheme: dark;
-  --bg: #0c141c;
-  --panel: #141f29;
-  --line: #2b3c4d;
+  --bg: #091119;
+  --panel: #111e29;
+  --line: #253644;
   --text: #e7f0f8;
   --muted: #a0b2c5;
-  --mint: #70e2c2;
+  --mint: #65e1c4;
   --gold: #ffd086;
   --blue: #92c6ff;
 }
@@ -13,9 +13,9 @@
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.55 system-ui, sans-serif; }
 a { color: var(--mint); text-underline-offset: 4px; }
 button, input, select { font: inherit; }
-button, select { color: var(--text); background: #1d2b3a; border: 1px solid #40566a; border-radius: 7px; }
+button, select { color: var(--text); background: #192b38; border: 1px solid #314858; border-radius: 6px; }
 button { padding: 5px 9px; cursor: pointer; }
-button:hover { border-color: var(--mint); }
+button:hover:not(:disabled) { border-color: var(--mint); }
 button:disabled { opacity: .42; cursor: default; }
 button.primary { color: #092a22; background: var(--mint); border-color: var(--mint); font-weight: 700; }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
@@ -27,25 +27,23 @@ h1 { font-size: 21px; line-height: 1.28; }
 h2 { font-size: 15px; }
 small { color: var(--muted); }
 .appnav {
-  min-height: 56px; display: flex; align-items: center; flex-wrap: wrap;
-  padding: 9px 22px; gap: 22px; border-bottom: 1px solid var(--line); background: #111c27;
+  min-height: 48px; display: flex; align-items: center; flex-wrap: wrap; font-size: 12px;
+  padding: 7px 16px; gap: 10px; border-bottom: 1px solid var(--line); background: #101b25;
 }
-.brand { font-size: 18px; font-weight: 700; text-decoration: none; color: var(--text); white-space: nowrap; }
+.brand { font-size: 16px; letter-spacing: -.4px; margin-right: 12px; font-weight: 700; text-decoration: none; color: var(--text); white-space: nowrap; }
 .mode-picker { display: flex; flex-wrap: wrap; gap: 4px; }
 .mode-picker button { border-color: transparent; background: transparent; color: var(--muted); }
 .mode-picker button[aria-pressed="true"], #gimbalToggle[aria-pressed="true"] { background: #224138; border-color: #436e61; color: var(--mint); }
 .mode-picker button:hover { border-color: var(--mint); }
 .badge { color: var(--mint); background: #1b302e; border: 1px solid #34564e; border-radius: 20px; padding: 2px 9px; font-size: 11px; white-space: nowrap; }
-.workbench-shell { max-width: 1920px; margin: auto; padding: 12px 18px 24px; }
+.workbench-shell { max-width: 1920px; margin: auto; padding: 8px 14px; }
 .mainwork { min-width: 0; }
-.workspace-tools { display: grid; gap: 8px; margin-bottom: 10px; }
-.workflow-heading { display: none; }
+.workspace-tools { display: grid; gap: 8px; margin-bottom: 7px; }
 .policy-editor textarea {
   resize: vertical; width: 100%; min-height: 132px; max-height: 200px; padding: 7px;
   color: var(--text); background: #101720; border: 1px solid #485972; border-radius: 6px;
   font: 11px/1.4 ui-monospace, Consolas, monospace;
 }
-.external-controls h2:not(:first-child) { margin-top: 7px; padding-top: 9px; border-top: 1px solid var(--line); }
 #waypointStatus { color: var(--gold); font-variant-numeric: tabular-nums; }
 .scene-tools { gap: 8px; align-items: end; }
 .scene-picker { width: min(310px, 100%); }
@@ -54,15 +52,11 @@ small { color: var(--muted); }
 #gimbalToggle { margin-left: auto; }
 .scene-import { display: flex; align-items: end; gap: 10px; flex-wrap: wrap; }
 .scene-import .controlhint { flex-basis: 100%; margin-top: 0; }
-.external-controls { display: grid; gap: 6px; }
-.external-actions { gap: 8px; }
-.external-controls strong { font-size: 14px; }
-.external-controls #examplePracticeScene { justify-self: start; }
 .external-setup { display: grid; gap: 7px; border-top: 1px solid var(--line); padding-top: 7px; margin-top: 3px; }
 .external-controls p, .external-controls summary { color: var(--muted); font-size: 12px; }
 .external-controls summary { cursor: pointer; }
 .external-controls details .field { margin-top: 4px; max-width: 72ch; }
-#controllerExample input { width: 100%; min-width: 0; padding: 5px 6px; font: 11px/1.5 ui-monospace, Consolas, monospace; }
+
 #bridgeEndpoint code { padding: 5px 0; font-size: 11px; overflow-wrap: anywhere; }
 [role="status"][data-error] { color: var(--gold); }
 [hidden] { display: none !important; }
@@ -85,18 +79,16 @@ small { color: var(--muted); }
 .selectionheading p[data-error] { color: var(--gold); }
 .row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .panel { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 11px; }
-.transport { padding: 8px 11px; margin-top: 10px; }
 .replaybar button, .replaybar label { font-size: 12px; }
 .replaybar #alignViews { margin-left: auto; }
 .replaybar select { width: 60px; padding: 3px 6px; }
-.timeaxis { margin-top: 5px; }
 #scrubber { flex: 1; min-width: 80px; cursor: pointer; margin: 4px 0; }
 #clock { min-width: 86px; text-align: right; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.fourviews { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: stretch; }
-.viewhead { display: flex; align-items: center; justify-content: space-between; gap: 5px 8px; flex-wrap: wrap; min-height: 27px; margin-bottom: 6px; }
-.viewhead h2 { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 13px; }
+.fourviews { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: stretch; }
+.viewhead { display: flex; align-items: center; justify-content: space-between; gap: 5px 8px; flex-wrap: wrap; min-height: 30px; margin: 0; padding: 3px 9px; }
+.viewhead h2 { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12px; font-weight: 600; }
 .viewhead .row { gap: 4px; }
-.viewhead button { padding: 3px 5px; min-height: 23px; font-size: 10px; }
+.viewhead button { padding: 3px 5px; min-height: 23px; font-size: 11px; }
 .viewnumber { display: inline-grid; place-items: center; width: 21px; height: 21px; border-radius: 6px; background: #26463f; color: #9debd3; font-size: 12px; }
 .followlabel { gap: 2px; color: #a7bdc9; font-size: 10px; white-space: nowrap; }
 .followlabel input { margin: 0 3px; width: 12px; height: 12px; }
@@ -137,39 +129,6 @@ canvas { display: block; background: #0e1822; border-radius: 7px; width: 100%; }
 .viewport-empty { display: grid; align-content: center; justify-items: center; height: 100%; padding: 16px; gap: 4px; text-align: center; }
 .viewport-empty p { color: var(--muted); font-size: 12px; }
 
-body[data-flight-mode="external"] {
-  --bg: #10161e;
-  --panel: #1a2330;
-  --line: #3b4758;
-  --mint: #abc7ff;
-}
-body[data-flight-mode="external"] button.primary { color: #15233b; }
-
-@media (min-width: 960px) {
-  body[data-flight-mode="external"] .mainwork {
-    display: grid; min-width: 0; align-items: start; gap: 0 12px;
-    grid-template-columns: 238px minmax(0, 1fr);
-    grid-template-areas: "heading heading" "workflow views" "workflow transport";
-  }
-  body[data-flight-mode="external"] .selectionheading { grid-area: heading; }
-  body[data-flight-mode="external"] .workspace-tools {
-    grid-area: workflow; overflow: auto; max-height: calc(100dvh - 115px);
-    background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 11px;
-  }
-  body[data-flight-mode="external"] .workflow-heading { display: block; }
-  body[data-flight-mode="external"] .scene-picker { width: 100%; }
-  body[data-flight-mode="external"] .external-controls { padding: 8px 0 1px; border: 0; border-top: 1px solid var(--line); border-radius: 0; }
-  body[data-flight-mode="external"] .external-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
-  body[data-flight-mode="external"] .external-actions button { text-align: left; }
-  body[data-flight-mode="external"] .scene-tools { align-items: center; }
-  body[data-flight-mode="external"] #gimbalToggle { margin-left: 0; }
-  body[data-flight-mode="external"] .fourviews { grid-area: views; }
-  body[data-flight-mode="external"] .transport { grid-area: transport; }
-  body[data-flight-mode="external"] .cameraimage:not(:fullscreen),
-  body[data-flight-mode="external"] #splatViewport:not(:fullscreen) { height: clamp(225px, 30vh, 390px); }
-  body[data-flight-mode="external"] .mapviewport:not(:fullscreen),
-  body[data-flight-mode="external"] #sceneViewport:not(:fullscreen) { height: clamp(145px, 20vh, 238px); }
-}
 .cameraimage[data-mesh] .crosshair { top: 50%; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; color: var(--muted); font-size: 10px; }
 .viewpanel .legend, .controlhint { margin-top: 5px; color: #a7bdcc; font-size: 11px; }
@@ -186,13 +145,116 @@ th { color: var(--muted); font-weight: 500; }
 tbody tr[data-active] { background: #1c3236; }
 .fatal { padding: 16px; color: var(--gold); }
 
-@media (max-width: 830px) {
-  .workbench-shell { padding: 10px 11px 22px; }
-  .appnav { padding: 8px 11px; gap: 9px; }
-}
 @media (max-width: 640px) {
   .fourviews { grid-template-columns: 1fr; }
   .viewport { height: clamp(180px, 32vh, 300px); }
   .scene-picker { flex: 1 1 170px; }
   #gimbalToggle, .replaybar #alignViews { margin-left: 0; }
+}
+
+/* The benchmark keeps flight actions, readings and timeline in a single column. */
+.brand::before { content: "◈"; color: var(--mint); margin-right: 7px; font-size: 20px; vertical-align: -1px; }
+.mode-picker { margin-left: auto; }
+.appnav .scene-picker { flex-direction: row; align-items: center; width: min(30vw, 345px); gap: 9px; }
+.appnav select { padding: 5px 8px; }
+body:not([data-flight-mode="grid"]) .selectionheading { min-height: 0; margin: 0; }
+body:not([data-flight-mode="grid"]) :is(#selectedTask, #scene-source, #sceneLabel) { display: none; }
+body:not([data-flight-mode="grid"]) #scene-note:not([data-error]) { display: none; }
+body:not([data-flight-mode="grid"]) #phase { min-width: 65px; text-align: center; align-self: center; }
+body:has(#scene:disabled) #scene-note:not([data-error]) { display: block; margin-bottom: 5px; }
+body:not([data-flight-mode="grid"]) .workspace-tools {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  font-size: 12px; column-gap: 10px; row-gap: 5px;
+}
+body:not([data-flight-mode="grid"]) .scene-tools { grid-column: 2; grid-row: 1; }
+body:not([data-flight-mode="grid"]) #sceneImport { grid-column: 1 / -1; grid-row: 4; }
+body[data-flight-mode="external"] #externalControls { display: contents; }
+.external-actions { grid-column: 1; grid-row: 1; gap: 6px; }
+.external-actions button { min-height: 32px; padding: 4px 12px; }
+#runExampleAlgorithm { min-width: 106px; }
+#showExternalSetup { color: var(--blue); background: transparent; }
+#externalSetup { grid-column: 1 / -1; grid-row: 3; min-width: 0; padding: 10px 12px; background: var(--panel); border-radius: 8px; }
+.run-status { display: flex; gap: 12px; align-items: center; grid-column: 1 / -1; grid-row: 2; min-width: 0; }
+.run-status strong { font-size: 12px; font-weight: 600; color: var(--mint); }
+.run-status > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.run-status #waypointStatus { flex-shrink: 0; margin-left: auto; }
+.telemetry {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px;
+  margin-bottom: 8px; padding: 5px 12px; background: #11212c; border: 1px solid #263846;
+  border-radius: 6px; color: #a5b9ca; font-size: 11px;
+}
+.telemetry b { margin-left: 6px; color: #edf6fb; font: 600 13px/1.5 ui-monospace, Consolas, monospace; }
+#metricNew, #metricStep { color: var(--mint); }
+.viewpanel { border-radius: 8px; padding: 0; }
+.viewhead > .row > button { background: transparent; color: var(--muted); border-color: transparent; padding: 2px 6px; }
+.viewhead > .row > button:hover { color: var(--mint); border-color: var(--line); }
+.viewpanel .controlhint, .viewpanel .legend { font-size: 10px; margin: 0; padding: 2px 9px; min-height: 20px; }
+.viewpanel .controlhint:empty { display: none; }
+.viewpanel .viewport:not(:fullscreen) { border-radius: 0; }
+[popover] { border: 1px solid #405866; border-radius: 12px; background: var(--panel); color: var(--text); padding: 15px; box-shadow: 0 12px 50px #0009; }
+[popover]::backdrop { background: #040a1238; }
+.view-menu:popover-open { display: grid; gap: 10px; min-width: 195px; }
+@supports (position-area: bottom) {
+  .view-menu:popover-open { inset: auto; position-area: bottom span-left; justify-self: end; margin: 4px 0; position-try-fallbacks: flip-block; }
+}
+.view-menu .followlabel, .view-menu button { font-size: 13px; padding: 5px 8px; gap: 6px; }
+.transport { padding: 6px 9px; margin-top: 8px; border-radius: 8px; }
+.replaybar button { padding: 4px 8px; }
+.replaybar #play { background: #203f43; border-color: #325759; color: var(--mint); }
+#export { color: var(--mint); }
+.cockpit-controls { padding: 0 9px 5px; }
+@media (min-width: 780px) {
+  body[data-flight-mode="external"] .viewport:not(:fullscreen) { height: max(130px, calc((100dvh - 342px) / 2)); }
+  body[data-flight-mode="spatial"] .viewport:not(:fullscreen) { height: max(130px, calc((100dvh - 358px) / 2)); }
+}
+@media (min-width: 780px) and (max-width: 975px) {
+  body[data-flight-mode="external"] .viewport:not(:fullscreen) { height: max(120px, calc((100dvh - 372px) / 2)); }
+  .viewpanel .legend { gap: 2px 6px; }
+  .replaybar { gap: 5px; }
+  .replaybar button { padding-inline: 6px; }
+}
+@media (max-width: 899px) {
+  .appnav .scene-picker { flex: 1 1 135px; width: auto; min-width: 0; }
+  .appnav { padding: 7px 10px; gap: 6px; }
+  .appnav .brand { font-size: 14px; margin-right: 0; }
+  .mode-picker button { padding-inline: 5px; }
+  .mode-picker { margin-left: 0; }
+  .run-status { flex-wrap: wrap; gap: 4px; }
+  .run-status > * { max-width: 100%; white-space: normal; }
+}
+@media (max-width: 779px) {
+  body:not([data-flight-mode="grid"]) .workspace-tools { display: flex; flex-wrap: wrap; }
+  .external-actions button { padding: 4px 8px; }
+  .telemetry span { flex: 1 0 130px; }
+  .appnav .scene-picker { flex: 1 1 150px; }
+  .viewhead { flex-wrap: wrap; }
+}
+#nbvProgress { flex: 0 1 115px; height: 6px; accent-color: var(--mint); }
+.run-status [data-error] { white-space: normal; }
+.bridge-status { font-size: 12px; }
+.bridge-status p { flex: 1 1 250px; }
+#controllerExample { display: grid; gap: 6px; min-width: 0; }
+.command { display: grid; grid-template-columns: 125px minmax(0, 1fr) 65px; align-items: center; gap: 8px; }
+.command textarea {
+  width: 100%; min-width: 0; resize: none; border: 1px solid var(--line); padding: 6px 8px;
+  color: var(--text); background: var(--bg); border-radius: 5px; font: 12px/1.5 ui-monospace, Consolas, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere; field-sizing: content; min-height: 32px;
+}
+#bridgeEndpoint { color: var(--muted); font-size: 11px; }
+#showExternalSetup[aria-expanded="true"] { border-color: var(--blue); }
+@media (max-width: 779px) {
+  #externalSetup { width: 100%; }
+  .command { grid-template-columns: 1fr auto; gap: 4px; }
+  .command textarea { grid-column: 1 / -1; grid-row: 2; min-height: 72px; }
+  .command button { grid-column: 2; grid-row: 1; }
+  .run-status { width: 100%; }
+  .viewpanel .legend { gap: 2px 6px; }
+  .replaybar { gap: 4px; }
+  .replaybar button { padding-inline: 6px; }
+}
+@media (max-width: 445px) {
+  .command textarea { min-height: 104px; }
+  .mode-picker { width: 100%; justify-content: space-between; }
+  .appnav .scene-picker { order: 3; flex-basis: 100%; }
+  .appnav #showSceneImport { margin-left: auto; }
 }

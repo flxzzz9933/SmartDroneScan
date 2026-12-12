@@ -1,6 +1,7 @@
 """Send local viewpoint decisions to an open Spatial flight tab with Python's standard library."""
 
 import argparse
+import csv
 import importlib.util
 import json
 import math
@@ -135,11 +136,24 @@ def fly(client, steps, choose, run_id):
             result = client.await_state(finished, run_id)
             if result['lastCommand']['status'] == 'arrived':
                 pose = result['pose']['position']
-                print(f"{index + 1:02d}  t={result['timeSeconds']:.2f}s  XYZ={pose['x']:.2f}, {pose['y']:.2f}, {pose['z']:.2f} m")
+                metrics = result.get('metrics') or {}
+                feedback = (f"  +{metrics['newVoxels']} voxels  total={metrics['observedVoxels']}"
+                            if 'newVoxels' in metrics and 'observedVoxels' in metrics else '')
+                print(f"{index + 1:02d}  t={result['timeSeconds']:.2f}s  XYZ={pose['x']:.2f}, {pose['y']:.2f}, {pose['z']:.2f} m{feedback}", flush=True)
                 break
             print(f"    Rejected: {result['lastCommand']['reason']}")
         else:
             raise RuntimeError('No suggested viewpoint passed the simulator checks.')
+
+
+def export_metrics(path, replay):
+    rows = replay.get('metrics') or []
+    if not rows:
+        raise ValueError('This workbench did not record metrics. Reload the current workbench and run the policy again.')
+    with path.open('w', newline='', encoding='utf-8') as output:
+        writer = csv.DictWriter(output, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def load_policy(path):
@@ -160,6 +174,7 @@ def main():
     parser.add_argument('--steps', type=int, default=6, choices=range(1, 31), metavar='1–30')
     parser.add_argument('--policy', type=Path, help='Python file exporting choose_viewpoints(state, turn).')
     parser.add_argument('--replay', type=Path, help='Optional path for a completed flight replay JSON.')
+    parser.add_argument('--metrics', type=Path, help='Write per-observation metrics for the full run as CSV.')
     args = parser.parse_args()
     try:
         client = FlightClient(args.url)
@@ -171,9 +186,16 @@ def main():
         heartbeat.start()
         try:
             fly(client, args.steps, choose, state['runId'])
+            if args.replay or args.metrics:
+                replay = client.request('replay')
+                if replay.get('runId') != state['runId']:
+                    raise RuntimeError('The flight changed before export. No files were written.')
             if args.replay:
-                args.replay.write_text(json.dumps(client.request('replay'), indent=2), encoding='utf-8')
+                args.replay.write_text(json.dumps(replay, indent=2), encoding='utf-8')
                 print(f'Replay written to {args.replay}')
+            if args.metrics:
+                export_metrics(args.metrics, replay)
+                print(f'Metrics written to {args.metrics}')
         finally:
             stop.set()
             client.release()

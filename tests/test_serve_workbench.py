@@ -5,6 +5,7 @@ import struct
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from serve_workbench import DATASET_SCHEMA, SceneCatalog, WorkbenchHandler, WorkbenchServer, load_catalog
 
@@ -17,6 +18,20 @@ def write_glb(path, **manifest):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_index_and_modules_can_update_without_restarting_the_server(self):
+        from serve_workbench import CATALOG_META, FLIGHT_META, FLIGHT_API_META
+        html = self.root / 'index.html'
+        markup = CATALOG_META + FLIGHT_META
+        html.write_bytes(markup + b'old')
+        catalog = load_catalog(self.write_manifest([{'id': 'room', 'mesh': write_glb(self.root / 'room.glb').name}]))
+        with patch('serve_workbench.WORKBENCH', self.root), WorkbenchServer(0, catalog) as server:
+            self.assertTrue(server.index.endswith(b'old'))
+            html.write_bytes(markup + b'new')
+            updated = server.index
+            self.assertTrue(updated.endswith(b'new'))
+            self.assertIn(FLIGHT_API_META, updated)
+            self.assertIn(b'./api/scenes', updated)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

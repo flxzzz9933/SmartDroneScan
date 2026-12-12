@@ -26,6 +26,31 @@ def command(observation=0):
 
 
 class FlightBridgeTests(unittest.TestCase):
+    def test_optional_gimbal_axes_and_feedback_are_scoped_to_current_observation(self):
+        for enabled, angles, expected in (
+                (True, {}, (.31, -.27)), (True, {'cameraPitch': .45}, (.31, .45)),
+                (True, {'cameraYaw': 0}, (0, -.27)), (False, {}, (0, 0)),
+                (False, {'cameraYaw': .21, 'cameraPitch': -.36}, (0, 0))):
+            with self.subTest(enabled=enabled, angles=angles):
+                bridge = FlightBridge()
+                sync = sync_payload()
+                metrics = {'observationId': 0, 'newVoxels': 7, 'observedVoxels': 7}
+                sync['state'].update(gimbalEnabled=enabled, pose={'cameraYaw': .31, 'cameraPitch': -.27},
+                                     metrics=metrics)
+                sync['replay']['metrics'] = [metrics]
+                bridge.post('sync', sync)
+                self.assertEqual(bridge.get('state')['metrics'], bridge.get('replay')['metrics'][-1])
+                body = {k: v for k, v in command().items() if k not in ('cameraYaw', 'cameraPitch')}
+                with self.assertRaises(FlightError):
+                    bridge.post('commands', {**body, 'cameraPitch': None})
+                with self.assertRaises(FlightError):
+                    bridge.post('commands', {**body, 'observationId': -1})
+                bridge.post('commands', {**body, **angles})
+                _, reply = bridge.post('sync', {'owner': 'browser-1', 'runId': 'flight-1'})
+                sent = reply['command']
+                self.assertEqual((sent['cameraYaw'], sent['cameraPitch']), expected)
+                self.assertEqual(sent['bodyYaw'], body['bodyYaw'])
+
     def test_simultaneous_model_decisions_only_queue_one(self):
         bridge = FlightBridge()
         bridge.post('sync', sync_payload())
