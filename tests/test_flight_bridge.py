@@ -198,6 +198,7 @@ class FlightHttpTests(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
         self.port = server.server_port
+        self.server = server
 
     def request(self, method, endpoint, payload=None, headers=None):
         headers = {'Content-Type': 'application/json', **(headers or {})}
@@ -210,6 +211,61 @@ class FlightHttpTests(unittest.TestCase):
             return response.status, json.loads(data) if response.getheader('Content-Type').startswith('application/json') else data
         finally:
             connection.close()
+
+    def test_fit_is_optional_and_does_not_need_a_live_connection(self):
+        frames = [{'observationId': 0}, {'observationId': 2}]
+        with patch('serve_workbench.fit_frames', return_value=(b'ply', {'gaussians': 42})):
+            status, result = self.request('POST', 'fit-gaussians', {'frames': frames})
+            self.assertEqual((status, result['plyBase64']), (200, 'cGx5'))
+            self.assertEqual(result['report']['observationIds'], [0, 2])
+            self.assertEqual(self.request('GET', 'state')[0], 404)
+            with self.server.fit_lock:
+                self.assertEqual(self.request('POST', 'fit-gaussians', {'frames': frames})[0], 409)
+            for bad in ([], frames[::-1], frames * 2, [None], [{'observationId': True}]):
+                self.assertEqual(self.request('POST', 'fit-gaussians', {'frames': bad})[0], 400)
+            self.assertEqual(self.request('POST', 'fit-gaussians', {'frames': frames},
+                                          {'Origin': 'http://unrelated.example'})[0], 403)
+
+    def test_holdout_pixel_data_is_excluded_from_training(self):
+        frames = [{'observationId': i} for i in (0, 2, 4)]
+        with patch('serve_workbench.fit_frames', return_value=(b'ply', {})) as fitter:
+            status, result = self.request('POST', 'fit-gaussians', {'frames': frames, 'holdoutId': 2})
+            self.assertEqual(status, 200)
+            self.assertEqual(result['report']['observationIds'], [0, 4])
+            fitter.assert_called_once_with([frames[0], frames[2]], frames[1])
+            for invalid in (0, 4, 3, False):
+                self.assertEqual(self.request('POST', 'fit-gaussians', {'frames': frames, 'holdoutId': invalid})[0], 400)
+
+    def test_mapper_rechecks_lease_and_only_returns_fits_for_the_current_flight(self):
+        def connect(run):
+            body = sync_payload(run=run)
+            body.update(controlMode='external')
+            body['state'].update(scene={'fingerprint': 'lab'}, timeSeconds=0)
+            self.assertEqual(self.request('POST', 'sync', body)[0], 200)
+            _, lease = self.request('POST', 'strategy/attach', {'runId': run, 'name': 'Example'})
+            return dict(runId=run, strategyId=lease['id'], strategyToken=lease['strategyToken'])
+
+        lease = connect('first')
+        body = {'frames': [{'observationId': 0}], 'publish': lease}
+        with patch('serve_workbench.fit_frames', return_value=(b'ply example', {'gaussians': 3})):
+            self.assertEqual(self.request('POST', 'fit-gaussians', {**body, 'publish': {}})[0], 409)
+            status, result = self.request('POST', 'fit-gaussians', body)
+            self.assertEqual(status, 200)
+            self.assertEqual(result['snapshot']['timeSeconds'], 0)
+            self.assertEqual(self.request('GET', 'state')[1]['reconstructions'], [result['snapshot']])
+            endpoint = result['snapshot']['url'].split('/v1/')[1]
+            self.assertEqual(self.request('GET', endpoint), (200, b'ply example'))
+            self.assertEqual(self.request('POST', 'fit-gaussians', body)[0], 409)
+            body['publish'] = connect('second')
+            self.assertEqual(self.request('GET', endpoint)[0], 404)
+
+        def reset_during_fit(frames, holdout):
+            connect('third')
+            return b'late map', {}
+
+        with patch('serve_workbench.fit_frames', side_effect=reset_during_fit):
+            self.assertEqual(self.request('POST', 'fit-gaussians', body)[0], 409)
+            self.assertEqual(self.request('GET', 'state')[1]['reconstructions'], [])
 
     def test_http_contract_and_origin_guards(self):
         self.assertEqual(self.request('GET', 'state')[0], 404)

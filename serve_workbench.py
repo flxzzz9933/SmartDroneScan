@@ -1,6 +1,7 @@
 """Serve the workbench and an optional local scene catalog on IPv4 loopback."""
 
 import argparse
+import base64
 from contextlib import closing
 from dataclasses import dataclass
 from errno import EADDRINUSE
@@ -13,6 +14,8 @@ from pathlib import Path
 import re
 import shutil
 import struct
+from threading import Lock
+from time import monotonic
 from urllib.parse import urlsplit
 import webbrowser
 
@@ -20,6 +23,8 @@ from flight_bridge import FlightBridge, FlightError, MAX_BODY, PREFIX, SCHEMA, r
 
 
 WORKBENCH = Path(__file__).resolve().parent
+FIT_ROUTE = PREFIX + 'fit-gaussians'
+MAX_FIT_BODY = 8 * 1024 * 1024
 DATASET_SCHEMA = 'smartdronescan-dataset-v1'
 CATALOG_SCHEMA = 'smartdronescan-scene-library-v1'
 MAX_GLB_BYTES = 160 * 1024 * 1024
@@ -212,6 +217,19 @@ def load_catalog(manifest, asset_roots=(), default_scene=None):
     return SceneCatalog(tuple(scenes), chosen)
 
 
+def fit_frames(frames, holdout=None):
+    # Keep plain Python installations usable for flights and third-party mappers.
+    try:
+        from gaussian_mapper import fit
+    except ImportError as error:
+        raise FlightError(503, 'Install the optional dependencies in the server environment with '
+                          'python -m pip install -r requirements-3dgs.txt and restart the workbench.') from error
+    try:
+        return fit(frames, holdout=holdout)
+    except ValueError as error:
+        raise FlightError(400, str(error)) from error
+
+
 class WorkbenchServer(ThreadingHTTPServer):
     def __init__(self, port, catalog, reconstruction_root=None, *, exclusive_port=False):
         if exclusive_port and os.name == 'nt':
@@ -221,7 +239,37 @@ class WorkbenchServer(ThreadingHTTPServer):
         self.has_catalog = bool(catalog.scenes)
         self.render_index()  # Validate both markers before opening a port.
         self.flight = FlightBridge(reconstruction_root)
+        self.fit_lock = Lock()
         super().__init__(('127.0.0.1', port), WorkbenchHandler)
+
+    def fit_gaussians(self, data):
+        require(isinstance(data, dict) and 'frames' in data and data.keys() <= {'frames', 'publish', 'holdoutId'},
+                'Provide frames, optionally with a publish lease and holdoutId.')
+        frames = data['frames']
+        require(isinstance(frames, list) and 1 <= len(frames) <= 13, 'Provide 1 to 13 captured frames.')
+        ids = [f.get('observationId') if isinstance(f, dict) else None for f in frames]
+        require(all(type(i) is int and i >= 0 for i in ids) and ids == sorted(set(ids)),
+                'Use increasing observation IDs without duplicates.')
+        holdout = None
+        if 'holdoutId' in data:
+            index = data['holdoutId']
+            require(type(index) is int and index in ids[1:-1], 'Hold out one interior observation.')
+            holdout = frames[ids.index(index)]
+            frames = [frame for frame in frames if frame is not holdout]
+        if 'publish' in data:
+            self.flight.publish_fit(data['publish'], ids)
+        require(self.fit_lock.acquire(blocking=False), 'A fit is already running. Try again shortly.', 409)
+        try:
+            start = monotonic()
+            ply, diagnostics = fit_frames(frames, holdout)
+            report = {**diagnostics, 'seconds': round(monotonic() - start, 3),
+                      'observationIds': [frame['observationId'] for frame in frames]}
+            if 'publish' in data:
+                snapshot = self.flight.publish_fit(data['publish'], ids, (ply, report))
+                return {'report': report, 'snapshot': snapshot}
+            return {'report': report, 'plyBase64': base64.b64encode(ply).decode('ascii')}
+        finally:
+            self.fit_lock.release()
 
     def render_index(self):
         # HTML and modules must come from the same checkout after an update.
@@ -279,12 +327,16 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 size = int(self.headers.get('Content-Length', '0'))
             except ValueError as error:
                 raise FlightError(400, 'Invalid request size.') from error
-            require(0 < size <= MAX_BODY, 'Expected a JSON body up to 1 MiB.', 413)
+            limit = MAX_FIT_BODY if path == FIT_ROUTE else MAX_BODY
+            require(0 < size <= limit, f'Expected a JSON body up to {limit // (1024 * 1024)} MiB.', 413)
             try:
                 data = json.loads(self.rfile.read(size))
             except (ValueError, UnicodeError, RecursionError) as error:
                 raise FlightError(400, 'Invalid JSON body.') from error
-            status, response = self.server.flight.post(path[len(PREFIX):], data)
+            if path == FIT_ROUTE:
+                status, response = 200, self.server.fit_gaussians(data)
+            else:
+                status, response = self.server.flight.post(path[len(PREFIX):], data)
             self.send_flight_json(status, response, True)
         except FlightError as error:
             self.send_flight_json(error.status, {'schema': SCHEMA, 'error': str(error)}, True)
@@ -305,6 +357,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 endpoint = path[len(PREFIX):]
                 if endpoint.startswith('reconstructions/'):
                     self.send_asset(self.server.flight.reconstruction_path(endpoint), 'application/octet-stream', include_body)
+                elif endpoint.startswith('fitted/'):
+                    self.send_bytes(self.server.flight.fitted_bytes(endpoint), 'application/octet-stream', include_body)
                 else:
                     self.send_flight_json(200, self.server.flight.get(endpoint), include_body)
             except FlightError as error:
@@ -402,7 +456,9 @@ def main():
     try:
         if not manifest and (args.asset_root or args.default_scene):
             parser.error('Set --manifest to configure dataset roots or a default scene.')
-        catalog = load_catalog(manifest, args.asset_root, args.default_scene) if manifest else SceneCatalog()
+        # Ship a furnished room through exactly the same loader as a user's own scan collection.
+        catalog = load_catalog(manifest or WORKBENCH / 'examples/gallery/scenes.json',
+                               args.asset_root, args.default_scene)
         reconstruction_root = args.reconstruction_root.resolve(strict=True) if args.reconstruction_root else None
         if reconstruction_root is not None and not reconstruction_root.is_dir():
             parser.error('The reconstruction root must be a directory.')
@@ -420,7 +476,14 @@ def main():
         with server:
             print(f'SmartDroneScan at http://127.0.0.1:{server.server_port}/ ({len(catalog.scenes)} local scenes)', flush=True)
             open_workbench(server.server_port, args.launch and not args.no_browser)
-            server.serve_forever()
+            # A supervising process can request a clean shutdown without a new HTTP endpoint.
+            marker = os.environ.get('HUB_STOP_FILE')
+            if marker:
+                server.timeout = .5
+                while not Path(marker).exists():
+                    server.handle_request()
+            else:
+                server.serve_forever()
     except (ValueError, OSError) as error:
         parser.error(str(error))
     except KeyboardInterrupt:

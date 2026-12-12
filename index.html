@@ -82,6 +82,11 @@
                 <button type="button" data-copy="flightCommand">Copy</button>
               </div>
               <div class="command">
+                <label for="mappingCommand">3DGS every 3 steps</label>
+                <textarea id="mappingCommand" rows="2" data-flight-example readonly spellcheck="false"></textarea>
+                <button type="button" data-copy="mappingCommand">Copy</button>
+              </div>
+              <div class="command">
                 <label for="bodyCommand">Body only</label>
                 <textarea id="bodyCommand" rows="2" data-flight-example data-policy="examples/body-only.py" readonly spellcheck="false"></textarea>
                 <button type="button" data-copy="bodyCommand">Copy</button>
@@ -124,6 +129,7 @@
           <div class="viewhead">
             <h2 id="observed-heading">Reconstruction</h2>
             <div class="row">
+              <button id="fitGaussians" type="button" hidden disabled>Fit 3DGS</button>
               <button type="button" class="view-options" popovertarget="splatOptions" aria-label="splat view settings">Options</button>
               <div popover id="splatOptions" class="view-menu">
                 <button type="button" id="showMapper" popovertarget="mapperSettings">Gaussian PLY</button>
@@ -139,6 +145,7 @@
                 <label class="followlabel"><input id="showObservations" type="checkbox">Observations</label>
                 <label class="followlabel" id="observationFollow" hidden><input id="splatFollow" type="checkbox">Follow flight</label>
                 <label class="followlabel" id="reconstructionCutawayControl" hidden><input id="reconstructionCutaway" type="checkbox">Cutaway</label>
+                <button id="splatExposure" type="button" aria-pressed="false" title="Brighten camera, scene and reconstruction previews only. Sensor images and PLY files stay unchanged." hidden>Exposure lift · preview only</button>
                 <button id="splatDrone" type="button" hidden>Locate drone</button>
                 <button id="splatReset" type="button">Overview</button>
               </div>
@@ -147,9 +154,14 @@
           </div>
           <div class="inspectviewport viewport" id="splatViewport">
             <button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button>
-            <canvas id="reconstructionView" role="img" aria-label="External Gaussian reconstruction" hidden></canvas>
+            <canvas id="reconstructionView" role="img" aria-label="Gaussian reconstruction" hidden></canvas>
             <canvas id="observedView" role="img" aria-label="Flight observations in 3D" hidden></canvas>
             <div id="reconstructionEmpty" class="viewport-empty"><strong>Waiting for RGB-D observations</strong><p>Fly to a visible surface or open a Gaussian PLY from an external mapper.</p></div>
+          </div>
+          <div class="controlhint" id="fitInfo" hidden>
+            <span role="status" id="fitStatus"></span>
+            <button type="button" id="toggleFit" hidden>Show RGB-D</button>
+            <a id="saveFit" download="flight-3dgs.ply" hidden>Save PLY</a>
           </div>
           <p class="controlhint" id="viewerInfo" hidden>Flight observations · drag to orbit · wheel to zoom</p>
         </section>
@@ -158,7 +170,7 @@
             <h2 id="camera-heading">Drone camera</h2>
             <div class="row">
               <button type="button" class="view-options" popovertarget="cameraOptions" aria-label="camera view settings">Options</button>
-              <div popover id="cameraOptions" class="view-menu"><button id="previewExposure" type="button" aria-pressed="false" title="Brighten the camera and scene previews" hidden>Exposure lift</button><label class="followlabel"><input id="cameraCandidates" type="checkbox" checked>3D waypoint</label></div>
+              <div popover id="cameraOptions" class="view-menu"><button id="previewExposure" type="button" aria-pressed="false" title="Brighten camera, scene and reconstruction previews only. Sensor images and PLY files stay unchanged." hidden>Exposure lift</button><label class="followlabel"><input id="cameraCandidates" type="checkbox" checked>3D waypoint</label></div>
               <button type="button" data-fullscreen="cameraViewport">Expand</button></div>
           </div>
           <div class="cameraimage viewport" id="cameraViewport">

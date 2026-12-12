@@ -23,6 +23,7 @@ The [body-only policy](../examples/body-only.py) selects a clear depth sector or
 | `POST /api/flight/v1/commands` | Submit one absolute target pose for that observation. |
 | `GET /api/flight/v1/replay` | Get the session's recorded trajectory, command history and per-observation metrics. |
 | `POST /api/flight/v1/reconstructions` | Publish a Gaussian snapshot for an observation from the current run. |
+| `POST /api/flight/v1/fit-gaussians` | Fit a bounded batch of RGB-D views and return a PLY or publish it on the active timeline. |
 
 ## Control loop
 
@@ -64,6 +65,8 @@ Both camera angles are optional. Each omitted angle keeps its value from the cur
 | `flight.currentPose`, `flight.timeSeconds` | Latest progress reported by the browser, including intermediate poses during flight. |
 | `camera` | World-space optical position and forward/right/up vectors, `intrinsics`, and `rgbDataUrl` with the 320×180 camera PNG. |
 | `camera.depth` | Sparse 16×9 pinhole depth with its own pixel intrinsics. Values are row-major optical-axis distances in meters, up to 12 m. `null` means no surface returned within range. |
+| `camera.mappingDepth` | Denser 96×54 optical depth, with the same axes and its own intrinsics, for user mappers. Recorded at the same pose. Flight metrics still use the 16×9 sensor. |
+| `reconstructions` | Published maps ordered by time. Each entry supplies its observation ID, simulated time and a same-server PLY URL. The CPU fitter also includes a `report`. |
 
 To turn a depth sample at column `u` and row `v` into a world point, multiply `forward + ((u - cx) / fx) * right + ((cy - v) / fy) * up` by the sample value, then add `camera.position`. Use `fx`, `fy`, `cx`, and `cy` from `camera.depth` for depth, and from `camera.intrinsics` for the RGB image. Pixel coordinates begin at the upper-left pixel center at `(0, 0)`. The sparse depth uses the first mesh intersection and treats surfaces as opaque.
 
@@ -94,6 +97,52 @@ The table follows input order. Images include the launch view. Added voxels coun
 
 The four views share the same replay position. The recording includes completed segments and final command outcomes, including rejection reasons. On import, open the same scene and orientation. The workbench re-renders RGB-D at the recorded poses and rebuilds the surface up to the selected time. Keep your PLY files alongside exported replays to load external snapshots at their corresponding replay times.
 
+## Fit Gaussians from measured views
+
+Install [NumPy and Pillow](../requirements-3dgs.txt) in the Python environment that runs the server. After clicking **Connect your algorithm**, try this command from the repository root.
+
+```bash
+python3 examples/spatial-strategy.py --url http://127.0.0.1:8000 --steps 6 --map-every 3 --holdout
+```
+
+The controller captures the launch view and each arrival. Every three arrivals and at the final step it fits a new map from scratch. The controller keeps its lease alive while waiting for the fit. Read `state["reconstructions"][-1]` on the next turn if the array is nonempty. Its `url` is relative to the workbench origin. Maps live in memory until the flight is reset or the server exits. Use **Save PLY** at each desired timestamp before starting a new run.
+
+For independent fitting, send JSON to `POST /api/flight/v1/fit-gaussians`. The following Python fragment builds the request from previously saved state responses. Keep frames from one flight, in order. No attachment or dataset paths are required for this mode.
+
+```python
+import base64
+import json
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+def fit_views(states, origin="http://127.0.0.1:8000"):
+    frames = []
+    for state in states:
+        camera = state["camera"].copy()
+        camera["depth"] = camera.pop("mappingDepth", camera["depth"])
+        frames.append({"observationId": state["observationId"], "camera": camera})
+    request = Request(origin + "/api/flight/v1/fit-gaussians",
+                      json.dumps({"frames": frames}).encode(),
+                      {"Content-Type": "application/json"})
+    with urlopen(request, timeout=120) as response:
+        result = json.load(response)
+    Path("map.ply").write_bytes(base64.b64decode(result["plyBase64"]))
+    return result["report"]
+```
+
+| Field | Contract |
+| --- | --- |
+| `frames` | 1–13 strictly increasing observation IDs, 320×180 PNG data URLs and calibrated 16×9, 32×18 or 96×54 optical depth. Limit 8 MiB per request. For longer flights the UI and client evenly sample at most 13 views, including both ends. |
+| `holdoutId` | Optional interior observation ID. The server sets this view aside before fitting. The CLI uses the middle sampled view for each batch. |
+| `publish` | Optional object containing `runId`, `strategyId`, `strategyToken` from the active controller. The last frame must be the current completed observation. The server checks the lease and time again after fitting and returns `snapshot` in place of `plyBase64`. |
+| `report` | Training observation IDs, view count, Gaussian count, iterations, elapsed seconds and initial/final RGB mean squared error. Optional `heldOut` includes the validation ID, pixel count, initial/final MSE and `psnrDb` (null for perfect agreement). |
+
+The [CPU mapper](../gaussian_mapper.py) backprojects each valid depth sample and estimates anisotropic footprints from local surface normals. At discontinuities it uses a spherical footprint. It holds centres, scales and orientation fixed and optimizes base color and opacity for ten steps using gradients through front-to-back alpha compositing. Each projected footprint is limited to a 7×7 window and each pixel uses at most 24 layers.
+
+The error uses downsampled sRGB in [0, 1] on all pixels with valid measured depth. Rays missed by the map contribute background color. Validation RGB cannot affect fitting or checkpoint selection. A withheld view may have higher error after training. This tests generalization to one camera within this flight. For comparisons between policies, use the same independent evaluation cameras. Simulated flight time excludes reconstruction latency.
+
+Only one fit runs at a time. HTTP 409 signals a busy fitter, a changed flight, an expired lease, a duplicate timestamp or the 64 MiB in-memory map limit. HTTP 503 means the server needs the optional packages. Canceling a browser request drops the result while the current CPU fit may still finish. The browser only shows snapshots at or before the playhead.
+
 ## Publish reconstruction snapshots
 
 Start the server with `--reconstruction-root /path/to/mapper-output`. Enable the controller in the browser to supply RGB, depth, time, camera pose, and scene identity to your mapper. The mapper can read these observations independently of the process that submits flight decisions.
@@ -112,6 +161,6 @@ For each snapshot, write a finished binary little-endian Gaussian PLY with a dis
 
 `POST /api/flight/v1/reconstructions` returns HTTP 201 and a `url` scoped to the active run. The server uses the time associated with the observation, and the workbench displays the latest published snapshot at or before the timeline position. Preserve each snapshot file after publishing so earlier timeline positions remain available. Up to 120 snapshots per run are accepted. The PLY renderer uses base spherical-harmonic color, log-scale, quaternion rotation, and opacity from each Gaussian. The replay JSON records the flight and command history. Import PLY snapshots separately under **Reconstruction → Options → Gaussian PLY**.
 
-For a working controller, run the Python example with `--help` or follow the quick start. Its `--policy` option calls `choose_viewpoints(state, turn)`, where `turn` is the zero-based decision number in this process. Yield one or more dictionaries with `position` and `bodyYaw`. Include `cameraYaw` and `cameraPitch` to steer the gimbal. The CLI adds the current run, observation, and attachment identifiers before sending the command. Add these identifiers yourself when calling HTTP directly. The example tries poses in order when the simulator rejects a candidate. Set `STRATEGY_NAME` in the policy file to control the label shown in the browser. [Python controller](../examples/spatial-strategy.py), [panoramic policy](../examples/survey-strategy.py), [quick start](../README.md#fly-a-3d-scene)
+For a working controller, run the Python example with `--help` or follow the quick start. Its `--policy` option calls `choose_viewpoints(state, turn)`, where `turn` is the zero-based decision number in this process. Yield one or more dictionaries with `position` and `bodyYaw`. Include `cameraYaw` and `cameraPitch` to steer the gimbal. The CLI adds the current run, observation, and attachment identifiers before sending the command. Add these identifiers yourself when calling HTTP directly. The example tries poses in order when the simulator rejects a candidate. Set `STRATEGY_NAME` in the policy file to control the label shown in the browser. [Python controller](../examples/spatial-strategy.py), [panoramic policy](../examples/survey-strategy.py), [quick start](../README.md#connect-your-own-algorithm)
 
 The [scene catalog and grid comparison API](simulator-api.md) explains local datasets, scene units, mesh format constraints, and the optional two-dimensional baseline.

@@ -15,6 +15,7 @@ MAX_BODY = 1024 * 1024
 SESSION_TIMEOUT = 12
 MAX_RECONSTRUCTION_BYTES = 256 * 1024 * 1024
 MAX_SNAPSHOTS = 120
+MAX_FITTED_BYTES = 64 * 1024 * 1024
 PLY_HEADER_LIMIT = 64 * 1024
 GAUSSIAN_PROPERTIES = {
     b'x', b'y', b'z', b'scale_0', b'scale_1', b'scale_2', b'rot_0', b'rot_1', b'rot_2', b'rot_3',
@@ -90,6 +91,7 @@ class FlightBridge:
         self.reconstruction_root = reconstruction_root
         self.observations = {}
         self.snapshots = {}
+        self.fitted = {}
 
     def connected(self):
         return self.owner is not None and monotonic() - self.last_update <= SESSION_TIMEOUT
@@ -123,7 +125,7 @@ class FlightBridge:
     def context(self):
         return {
             'controlMode': self.mode, 'strategy': self.strategy_status(),
-            'reconstructions': sorted((snapshot[0] for snapshot in self.snapshots.values()),
+            'reconstructions': sorted((snapshot[0] for snapshot in (*self.snapshots.values(), *self.fitted.values())),
                                       key=lambda entry: (entry['timeSeconds'], entry['observationId'])),
         }
 
@@ -227,7 +229,7 @@ class FlightBridge:
         relative = Path(file)
         require(relative.anchor == '' and '..' not in relative.parts and relative.suffix.lower() == '.ply',
                 'Provide a relative .ply path under the reconstruction root.')
-        require(len(self.snapshots) < MAX_SNAPSHOTS, f'At most {MAX_SNAPSHOTS} snapshots are available per run.',
+        require(len(self.snapshots) + len(self.fitted) < MAX_SNAPSHOTS, f'At most {MAX_SNAPSHOTS} snapshots are available per run.',
                 HTTPStatus.CONFLICT)
         try:
             path = (self.reconstruction_root / relative).resolve(strict=True)
@@ -238,7 +240,8 @@ class FlightBridge:
                 check_gaussian_header(stream)
         except (OSError, RuntimeError) as error:
             raise FlightError(HTTPStatus.BAD_REQUEST, 'Snapshot file could not be opened.') from error
-        require(all(path != entry[1] and observation != entry[0]['observationId'] for entry in self.snapshots.values()),
+        require(all(observation != entry[0]['observationId'] for entry in self.fitted.values()) and
+                all(path != entry[1] and observation != entry[0]['observationId'] for entry in self.snapshots.values()),
                 'Use a distinct file and observation for each snapshot.', HTTPStatus.CONFLICT)
         snapshot_id = uuid4().hex
         metadata = {
@@ -248,6 +251,39 @@ class FlightBridge:
         }
         self.snapshots[snapshot_id] = (metadata, path, stat.st_size, stat.st_mtime_ns)
         return metadata
+
+    def publish_fit(self, lease, ids, result=None):
+        """Check the lease both before and after fitting, without blocking flight heartbeats."""
+        with self.lock:
+            require(isinstance(lease, dict) and self.connected() and self.mode == 'external' and
+                    self.state['runId'] == lease.get('runId'), 'Use the current live flight.', HTTPStatus.CONFLICT)
+            self.authorize_strategy(lease)
+            require(self.ready() and ids[-1] == self.state['observationId'] and
+                    all(index in self.observations for index in ids),
+                    'The flight advanced or these observations are unavailable.', HTTPStatus.CONFLICT)
+            entries = self.context()['reconstructions']
+            require(len(entries) < MAX_SNAPSHOTS and not any(e['observationId'] == ids[-1] for e in entries),
+                    'This observation already has a map or the run is full.', HTTPStatus.CONFLICT)
+            if result is None:
+                return
+            ply, report = result
+            require(len(ply) + sum(len(entry[1]) for entry in self.fitted.values()) <= MAX_FITTED_BYTES,
+                    'Live Gaussian maps reached 64 MiB. Reset the run or fit less frequently.', HTTPStatus.CONFLICT)
+            key = uuid4().hex
+            entry = {
+                'id': key, 'label': f'CPU 3DGS · view {ids[-1]}', 'runId': self.state['runId'],
+                'sceneFingerprint': self.state['scene']['fingerprint'], 'observationId': ids[-1],
+                'timeSeconds': self.observations[ids[-1]], 'upAxis': 'Y', 'report': report,
+                'url': f'{PREFIX}fitted/{key}.ply',
+            }
+            self.fitted[key] = (entry, ply)
+            return entry
+
+    def fitted_bytes(self, endpoint):
+        with self.lock:
+            entry = self.fitted.get(endpoint.removeprefix('fitted/').removesuffix('.ply'))
+            require(entry is not None and endpoint.endswith('.ply'), 'Unknown fitted snapshot.', HTTPStatus.NOT_FOUND)
+            return entry[1]
 
     def reconstruction_path(self, endpoint):
         with self.lock:
@@ -290,6 +326,7 @@ class FlightBridge:
             self.pending = self.strategy = self.strategy_token = None
             self.observations.clear()
             self.snapshots.clear()
+            self.fitted.clear()
         if mode != self.mode:
             self.strategy = self.strategy_token = None
             self.reject_pending('The browser changed its control mode.')

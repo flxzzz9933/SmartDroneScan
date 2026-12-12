@@ -1,6 +1,11 @@
 @echo off
 setlocal DisableDelayedExpansion
 
+if exist "%~dp0.venv\Scripts\python.exe" (
+    "%~dp0.venv\Scripts\python.exe" -B "%~dp0serve_workbench.py" --launch %*
+    goto finish
+)
+
 where.exe py.exe >nul 2>nul
 if errorlevel 1 goto find_python
 py -0p 2>nul | findstr.exe /r /c:"3\.1[1-9]" /c:"3\.[2-9][0-9]" >nul

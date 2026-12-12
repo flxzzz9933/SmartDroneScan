@@ -8,6 +8,30 @@ import unittest
 
 
 class PolicyCliTests(unittest.TestCase):
+    def test_mapper_subsamples_both_ends_and_never_mutates_planning_depth(self):
+        script = run_path(str(Path(__file__).resolve().parents[1] / 'examples' / 'spatial-strategy.py'))
+        camera = {k: {} for k in ('position', 'forward', 'right', 'up', 'intrinsics', 'rgbDataUrl')}
+        camera.update(depth={'width': 16}, mappingDepth={'width': 96})
+        frames = [script['mapping_frame']({'camera': camera, 'observationId': i}) for i in range(26)]
+        requests = []
+
+        class Client:
+            lease = {'runId': 'run'}
+
+            def request(self, endpoint, data):
+                requests.append((endpoint, data))
+                return {'report': dict(gaussians=20, seconds=.2, initialLoss=.1, finalLoss=.01)}
+
+        with redirect_stdout(StringIO()):
+            script['publish_map'](Client(), frames)
+        self.assertEqual(camera['depth']['width'], 16)
+        name, payload = requests[0]
+        self.assertEqual((name, payload['publish']), ('fit-gaussians', Client.lease))
+        chosen = payload['frames']
+        self.assertEqual((len(chosen), chosen[0]['observationId'], chosen[-1]['observationId']), (13, 0, 25))
+        self.assertEqual(chosen[0]['camera']['depth']['width'], 96)
+        self.assertNotIn('mappingDepth', chosen[0]['camera'])
+
     def test_policy_can_return_a_pose_without_transport_fields(self):
         example = Path(__file__).resolve().parents[1] / 'examples' / 'spatial-strategy.py'
         fly = run_path(str(example))['fly']

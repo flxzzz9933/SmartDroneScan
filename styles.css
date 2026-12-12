@@ -100,7 +100,7 @@ canvas { display: block; background: #0e1822; border-radius: 7px; width: 100%; }
 #cameraViewer.lift-exposure, #sceneViewer.lift-exposure, #observedView.lift-exposure:not([data-layer="depth"]) {
   filter: url("#preview-shadow-lift");
 }
-#previewExposure[aria-pressed="true"] { border-color: var(--blue); color: var(--blue); }
+:is(#previewExposure, #splatExposure)[aria-pressed="true"] { border-color: var(--blue); color: var(--blue); }
 .mapviewport canvas, .inspectviewport canvas { touch-action: none; cursor: grab; }
 .mapviewport canvas:active, .inspectviewport canvas:active { cursor: grabbing; }
 .exitfullscreen { display: none; }
@@ -188,6 +188,12 @@ body[data-flight-mode="external"] #externalControls { display: contents; }
 .viewpanel { border-radius: 8px; padding: 0; }
 .viewhead > .row > button { background: transparent; color: var(--muted); border-color: transparent; padding: 2px 6px; }
 .viewhead > .row > button:hover { color: var(--mint); border-color: var(--line); }
+#fitGaussians { color: var(--mint); background: #203f43; border-color: #325759; }
+#fitInfo { display: flex; flex-wrap: wrap; gap: 2px 9px; align-items: center; }
+#fitStatus { flex: 1 1 auto; overflow-wrap: anywhere; }
+#fitInfo button, #fitInfo a { color: var(--mint); font-size: 11px; white-space: nowrap; }
+#fitInfo button { padding: 0 5px; }
+#fitStatus[data-error] { color: #ffae99; }
 .viewpanel .controlhint, .viewpanel .legend { font-size: 10px; margin: 0; padding: 2px 9px; min-height: 20px; }
 .viewpanel .controlhint:empty { display: none; }
 .viewpanel .viewport:not(:fullscreen) { border-radius: 0; }
@@ -204,11 +210,11 @@ body[data-flight-mode="external"] #externalControls { display: contents; }
 #export { color: var(--mint); }
 .cockpit-controls { padding: 0 9px 5px; }
 @media (min-width: 780px) {
-  body[data-flight-mode="external"] .viewport:not(:fullscreen) { height: max(130px, calc((100dvh - 342px) / 2)); }
+  body[data-flight-mode="external"] .viewport:not(:fullscreen) { height: max(130px, calc((100dvh - 376px) / 2)); }
   body[data-flight-mode="spatial"] .viewport:not(:fullscreen) { height: max(130px, calc((100dvh - 358px) / 2)); }
 }
 @media (min-width: 780px) and (max-width: 975px) {
-  body[data-flight-mode="external"] .viewport:not(:fullscreen) { height: max(120px, calc((100dvh - 372px) / 2)); }
+  body[data-flight-mode="external"] .viewport:not(:fullscreen) { height: max(120px, calc((100dvh - 400px) / 2)); }
   .viewpanel .legend { gap: 2px 6px; }
   .replaybar { gap: 5px; }
   .replaybar button { padding-inline: 6px; }

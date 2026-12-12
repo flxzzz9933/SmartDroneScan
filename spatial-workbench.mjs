@@ -10,6 +10,16 @@ import {
 import { combineRgbdSurfaces, rgbdSurface } from './rgbd-surface.mjs';
 
 const byId = (name) => document.getElementById(name);
+
+export function trainingSamples(samples, time) {
+  const last = samples.findLastIndex(({ timeSeconds }) => timeSeconds <= time);
+  const count = Math.min(last + 1, 13);
+  return Array.from({ length: count }, (_, i) => {
+    const observationId = Math.round(i * last / Math.max(1, count - 1));
+    return { observationId, pose: samples[observationId].pose };
+  });
+}
+
 const rad = Math.PI / 180;
 const headingDegrees = (yaw) => ((Math.round(yaw / rad) + 540) % 360) - 180;
 const runId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, '0')).join('');
@@ -41,7 +51,8 @@ export class SpatialWorkbench {
     for (const example of byId('controllerExample').querySelectorAll('textarea')) {
       if (example.hasAttribute('data-flight-example')) {
         const policy = example.dataset.policy ? ` --policy ${example.dataset.policy}` : '';
-        example.value = `${python} examples/spatial-strategy.py --url "${endpoint.origin}" --steps 6${policy}`;
+        const mapping = example.id === 'mappingCommand' ? ' --map-every 3' : '';
+        example.value = `${python} examples/spatial-strategy.py --url "${endpoint.origin}" --steps 6${policy}${mapping}`;
       } else example.value = `${python} serve_workbench.py --port 8000`;
       example.addEventListener('focus', () => example.select());
     }
@@ -88,7 +99,12 @@ export class SpatialWorkbench {
     byId('spatialLoad').addEventListener('change', (event) => this.load(event.target));
     byId('openReplay').addEventListener('click', () => byId('spatialLoad').click());
     byId('gimbalToggle').addEventListener('click', () => this.toggleGimbal());
-    byId('previewExposure').addEventListener('click', () => this.setPreviewExposure(!this.previewExposure));
+    for (const id of ['previewExposure', 'splatExposure']) {
+      byId(id).addEventListener('click', () => {
+        this.setPreviewExposure(!this.previewExposure);
+        if (this.flight) this.onFrame?.(this.reconstructionFrame());
+      });
+    }
     byId('showExternalSetup').addEventListener('click', () => this.toggleExternalSetup());
     byId('runExampleAlgorithm').addEventListener('click', () => {
       if (this.exampleRun) {
@@ -229,6 +245,7 @@ export class SpatialWorkbench {
   setPreviewExposure(enabled) {
     this.previewExposure = enabled;
     byId('previewExposure').setAttribute('aria-pressed', String(enabled));
+    byId('splatExposure').setAttribute('aria-pressed', String(enabled));
     for (const canvas of [this.canvases.camera, this.canvases.observed, this.canvases.overview]) {
       canvas.classList.toggle('lift-exposure', enabled);
     }
@@ -260,7 +277,7 @@ export class SpatialWorkbench {
     byId('spatialControls').hidden = !active || this.controlMode !== 'manual';
     byId('externalControls').hidden = !active || this.controlMode !== 'external';
     byId('gimbalToggle').hidden = byId('spatialReset').hidden = byId('openReplay').hidden = !active;
-    byId('previewExposure').hidden = !active;
+    byId('previewExposure').hidden = byId('splatExposure').hidden = !active;
     if (!active) {
       this.canvases.camera.removeAttribute('tabindex');
       this.canvases.camera.removeAttribute('aria-describedby');
@@ -566,7 +583,9 @@ export class SpatialWorkbench {
   }
 
   captureRGB() {
-    this.observation.camera.rgbDataUrl ??= this.views.captureSpatial(this.observation.pose).rgbDataUrl;
+    const { camera, pose } = this.observation;
+    camera.rgbDataUrl ??= this.views.captureSpatial(pose).rgbDataUrl;
+    camera.mappingDepth ??= sampleDepth(this.world.index, pose, 96, 54).depth;
   }
 
   surfaceFromPixels(pose, pixels) {
@@ -574,8 +593,32 @@ export class SpatialWorkbench {
     return rgbdSurface(pose, depth, pixels);
   }
 
+  async trainingFrames(time, signal, progress) {
+    const flight = this.flight;
+    const samples = trainingSamples(this.samples, time);
+    if (samples.length < 2) throw new Error('Fly to another viewpoint before fitting.');
+    const frames = [];
+    try {
+      for (const { observationId, pose } of samples) {
+        progress(frames.length + 1, samples.length);
+        await new Promise(requestAnimationFrame);
+        signal.throwIfAborted();
+        if (this.flight !== flight) throw new Error('Flight changed.');
+        const { depth } = sampleDepth(this.world.index, pose, 96, 54);
+        const { rgbDataUrl } = this.views.captureSpatial(pose);
+        frames.push({ observationId, camera: { ...cameraBasis(pose), intrinsics: cameraIntrinsics(), depth, rgbDataUrl } });
+      }
+      return frames;
+    } finally {
+      // The offscreen sensor shares the scene camera. Restore the current live or replay pose.
+      if (this.flight === flight) this.draw();
+    }
+  }
+
   reconstructionFrame() {
     return {
+      flight: this.flight, secondViewTime: this.samples[1]?.timeSeconds,
+      enclosed: Boolean(this.mesh?.enclosedFlightDomain), exposure: this.previewExposure,
       runId: this.flight.runId, time: this.displayed.time, reconstructions: this.reconstructions,
       rgbdFaces: this.rgbd?.faces ?? 0, rgbdFrames: Math.max(0, this.cachedSampleCount),
     };
@@ -967,6 +1010,10 @@ export class SpatialWorkbench {
     byId('viewerInfo').textContent = observations
       ? `${sampleCount} viewpoint${sampleCount === 1 ? '' : 's'} · ${this.points.length.toLocaleString('en')} depth samples`
       : `RGB-D surface · ${sampleCount} viewpoint${sampleCount === 1 ? '' : 's'} · ${this.rgbd.faces.toLocaleString('en')} surface patches`;
+    if (!observations && sampleCount === 1 && this.endpoint) {
+      const action = !this.live ? 'Advance replay' : this.controlMode === 'external' ? 'Click Step' : 'Fly one step';
+      byId('viewerInfo').textContent += ` · ${action} to fit 3DGS`;
+    }
     byId('sceneInfo').textContent = 'Source geometry and 3D flight path · drag to orbit';
     delete this.canvases.camera.dataset.step;
     this.canvases.camera.dataset.position = stringifyPosition(pose.position);

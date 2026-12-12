@@ -76,8 +76,118 @@ let activeReconstruction = null;
 let reconstructionRenderer = null;
 let reconstructionLoading = false;
 let reconstructionCount = 0;
+const fitButton = byId("fitGaussians");
+const fitStatus = byId("fitStatus");
+const saveFit = byId("saveFit");
+const toggleFit = byId("toggleFit");
+let fitting = null;
+let fitted = null;
+let visibleFit = null;
+let fittedOverview = null;
+let fitError = "";
+let layer = "mapper";
+
+function fitSummary({ report, timeSeconds }) {
+  const { trainingViews, gaussians, initialLoss, finalLoss } = report;
+  return `${trainingViews} views · ${number.format(gaussians)} splats · train RGB MSE ${initialLoss.toPrecision(3)} → ${finalLoss.toPrecision(3)} · at ${timeSeconds.toFixed(2)} s`;
+}
+
+function clearFit() {
+  fitting?.abort();
+  fitting = null;
+  if (fitted) URL.revokeObjectURL(fitted.url);
+  fitted = null;
+  fittedOverview = null;
+  reconstructionCutaway.checked = false;
+  fitError = "";
+  layer = "mapper";
+}
+
+function showFitControls() {
+  const frame = reconstructionFrame;
+  const ready = frame?.secondViewTime <= frame?.time;
+  fitButton.hidden = mode === "grid";
+  fitButton.disabled = !fitting && (!served || !ready || spatial.loadingScene);
+  fitButton.textContent = fitting ? "Cancel fit" : "Fit 3DGS";
+  fitButton.title = fitting ? "Stop waiting and discard this request"
+    : !served ? "Start the local workbench server to fit Gaussians"
+    : !ready ? "Fly one step or advance the replay to the second viewpoint"
+    : "Train on up to 13 completed views through the displayed time";
+  const showing = activeReconstruction?.fit && !byId("showObservations").checked;
+  toggleFit.hidden = saveFit.hidden = !visibleFit;
+  toggleFit.textContent = showing ? "Show RGB-D" : "Show 3DGS";
+  if (visibleFit) saveFit.href = visibleFit.url;
+  else saveFit.removeAttribute("href");
+  const message = fitting?.message || fitError || (visibleFit ? fitSummary(visibleFit) : "");
+  byId("fitInfo").hidden = mode === "grid" || !message;
+  if (fitStatus.textContent !== message) fitStatus.textContent = message;
+  fitStatus.toggleAttribute("data-error", Boolean(fitError));
+}
+
+fitButton.addEventListener("click", async () => {
+  if (fitting) {
+    fitting.abort();
+    fitting = null;
+    showFitControls();
+    return;
+  }
+  const job = new AbortController();
+  const { signal } = job;
+  fitting = job;
+  fitError = "";
+  job.time = reconstructionFrame.time;
+  const timer = setTimeout(() => job.abort(new Error("3DGS timed out after 2 minutes. Try again.")), 120000);
+  try {
+    const frames = await spatial.trainingFrames(job.time, signal, (i, n) => {
+      job.message = `Capturing RGB-D view ${i}/${n}…`;
+      showFitControls();
+    });
+    signal.throwIfAborted();
+    job.message = `Fitting 3DGS on ${frames.length} views…`;
+    showFitControls();
+    const response = await fetch("/api/flight/v1/fit-gaussians", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ frames }), signal,
+    });
+    const data = await response.json().catch(() => null);
+    signal.throwIfAborted();
+    if (!response.ok) throw new Error(data?.error || `Local 3DGS service unavailable (HTTP ${response.status}). Check the server and fitting dependencies.`);
+    const { report, plyBase64 } = data ?? {};
+    if (!plyBase64 || !report?.gaussians || ![report.initialLoss, report.finalLoss].every(Number.isFinite)) {
+      throw new Error("The 3DGS service returned an incomplete result.");
+    }
+    const bytes = Uint8Array.from(atob(plyBase64), c => c.charCodeAt(0));
+    const file = new Blob([bytes], { type: "application/octet-stream" });
+    const { forward } = frames[0].camera;
+    const url = URL.createObjectURL(file);
+    if (fitted) URL.revokeObjectURL(fitted.url);
+    fitted = {
+      id: url, url, file, timeSeconds: job.time, upAxis: "Y", label: "3DGS",
+      report: { trainingViews: frames.length, ...report }, forward,
+    };
+    layer = "fit";
+    byId("showObservations").checked = false;
+    updateReconstruction(reconstructionFrame);
+    render();
+  } catch (error) {
+    if (job === fitting) fitError = signal.reason?.message || error.message;
+  } finally {
+    clearTimeout(timer);
+    if (job === fitting) fitting = null;
+    showFitControls();
+  }
+});
+
+toggleFit.addEventListener("click", () => {
+  const observation = byId("showObservations");
+  layer = activeReconstruction?.fit && !observation.checked ? "rgbd" : "fit";
+  observation.checked = false;
+  updateReconstruction(reconstructionFrame);
+  showReconstruction();
+  render();
+});
 
 function showReconstruction() {
+  showFitControls();
   const observation = byId("showObservations").checked;
   const loaded = Boolean(reconstructionCount && !reconstructionLoading);
   const rgbd = mode !== "grid" && Boolean(reconstructionFrame?.rgbdFaces) && !loaded;
@@ -94,24 +204,39 @@ function showReconstruction() {
   byId("showMapper").hidden = byId("reconstructionTools").hidden = mode === "grid" || observation;
   byId("reconstructionStatus").hidden = mode === "grid" || observation;
   byId("clearReconstruction").hidden = !importedReconstruction;
-  if (!reconstructionCanvas.hidden) reconstructionRenderer.draw({ ...reconstructionOrbit, cutaway: reconstructionCutaway.checked });
+  if (!reconstructionCanvas.hidden) reconstructionRenderer.draw({
+    ...reconstructionOrbit, cutaway: reconstructionCutaway.checked,
+    enclosed: reconstructionFrame.enclosed || activeReconstruction?.fit, exposure: reconstructionFrame.exposure,
+  });
 }
 
 async function updateReconstruction(frame) {
-  const surfaceChanged = Boolean(reconstructionFrame?.rgbdFaces) !== Boolean(frame?.rgbdFaces);
+  const surfaceChanged = Boolean(reconstructionFrame?.rgbdFaces) !== Boolean(frame?.rgbdFaces)
+    || reconstructionFrame?.exposure !== frame?.exposure;
+  if (reconstructionFrame?.flight !== frame?.flight) {
+    clearFit();
+    importedReconstruction = null;
+  }
+  if (fitting && frame.time < fitting.time) {
+    fitting.abort();
+    fitting = null;
+  }
   reconstructionFrame = frame;
-  if (importedReconstruction && importedReconstruction.runId !== frame?.runId) importedReconstruction = null;
   const local = importedReconstruction?.timeSeconds <= frame?.time ? importedReconstruction : null;
   const published = frame?.reconstructions
-    .filter(({ timeSeconds }) => timeSeconds <= frame.time + 1e-6)
+    .filter(({ timeSeconds }) => timeSeconds <= frame.time)
     .sort((a, b) => b.timeSeconds - a.timeSeconds)[0];
-  const candidate = local ?? published;
+  visibleFit = fitted?.timeSeconds <= frame?.time ? fitted : null;
+  if (published?.report && (!visibleFit || published.timeSeconds > visibleFit.timeSeconds)
+      && new URL(published.url, location.href).origin === location.origin) visibleFit = published;
+  const candidate = layer === "rgbd" ? null : layer === "fit" && visibleFit ? visibleFit : local ?? published;
   const id = candidate && `${frame.runId}/${candidate.id}`;
   if (id === activeReconstruction?.id || (!candidate && !activeReconstruction)) {
     if (surfaceChanged) showReconstruction();
+    else showFitControls();
     return;
   }
-  const request = candidate ? { id } : null;
+  const request = candidate ? { id, fit: candidate === visibleFit } : null;
   activeReconstruction = request;
   reconstructionCount = 0;
   const status = byId("reconstructionStatus");
@@ -134,11 +259,26 @@ async function updateReconstruction(frame) {
     const { count } = await reconstructionRenderer.load(source, { upAxis: candidate.upAxis });
     if (request !== activeReconstruction) return;
     reconstructionCount = count;
+    if (request.fit && !fittedOverview) {
+      const { min, max } = reconstructionRenderer.model;
+      const { forward } = candidate;
+      // Match the source overview for room scans. Early fits often show just one wall.
+      const angle = forward ? Math.atan2(-forward.x, -forward.z) - Math.PI / 7 : reconstructionDefaults.angle;
+      const roomScan = candidate.report.trainingViews >= 3;
+      fittedOverview = frame.enclosed
+        ? { angle: max[0] - min[0] >= max[2] - min[2] ? 0 : Math.PI / 2, pitch: 1.05, zoom: 1.20 }
+        : roomScan ? { angle: overviewView.angle, pitch: .79, zoom: 1.18 }
+          : { angle, pitch: .62, zoom: 1.18 };
+      reconstructionCutaway.checked = frame.enclosed || roomScan;
+      Object.assign(reconstructionOrbit, reconstructionDefaults, fittedOverview);
+    }
     const timestamp = `${candidate.file ? "assigned" : "captured"} at ${candidate.timeSeconds.toFixed(2)} s`;
-    status.textContent = `${candidate.file ? "Imported " : ""}${candidate.label} · ${count.toLocaleString("en")} Gaussians · ${timestamp}`;
+    status.textContent = request.fit ? fitSummary(candidate)
+      : `${candidate.file ? "Imported " : ""}${candidate.label} · ${count.toLocaleString("en")} Gaussians · ${timestamp}`;
   } catch (error) {
     if (request !== activeReconstruction) return;
     status.textContent = error.message;
+    if (request.fit) fitError = error.message;
     status.dataset.error = "";
   } finally {
     if (request === activeReconstruction) {
@@ -796,6 +936,7 @@ byId("reconstructionFile").addEventListener("change", ({ target }) => {
   const [file] = target.files;
   target.value = "";
   if (!file || !reconstructionFrame) return;
+  layer = "mapper";
   importedReconstruction = {
     file, id: "file-" + performance.now(), runId: reconstructionFrame.runId, label: file.name,
     timeSeconds: reconstructionFrame.time, upAxis: byId("reconstructionAxis").value,
@@ -837,18 +978,23 @@ bindViewport(reconstructionCanvas, {
     showReconstruction();
   },
   wheel(delta) { zoom(reconstructionOrbit, delta < 0 ? 1.14 : .88); showReconstruction(); },
-  reset() { Object.assign(reconstructionOrbit, reconstructionDefaults); showReconstruction(); },
+  reset: resetReconstructionView,
 });
-byId("splatReset").addEventListener("click", () => {
-  Object.assign(reconstructionOrbit, reconstructionDefaults);
+function resetReconstructionView() {
+  Object.assign(reconstructionOrbit, reconstructionDefaults, activeReconstruction?.fit ? fittedOverview : null);
   showReconstruction();
-});
+}
+byId("splatReset").addEventListener("click", resetReconstructionView);
 byId("alignViews").addEventListener("click", () => {
   followMap();
   for (const [view, toggle] of [[observedView, byId("splatFollow")], [overviewView, byId("sceneFollow")]]) {
     setFollow(view, toggle, true);
     view.angle = -currentPose().angle - Math.PI * .75;
     view.zoom = 1.4;
+  }
+  if (!reconstructionCanvas.hidden) {
+    Object.assign(reconstructionOrbit, { angle: overviewView.angle, pitch: Math.atan(.72) });
+    showReconstruction();
   }
   render();
 });

@@ -99,6 +99,7 @@ uniform vec2 viewport;
 uniform float focal;
 uniform float near;
 uniform float ceiling;
+uniform bool liftExposure;
 out vec2 gaussian;
 out vec4 color;
 
@@ -114,6 +115,8 @@ void main() {
   const vec2 corners[4] = vec2[4](vec2(-1.0,-1.0), vec2(1.0,-1.0), vec2(-1.0,1.0), vec2(1.0,1.0));
   gaussian = 3.0 * corners[gl_VertexID];
   color = rgba;
+  // Match the other preview canvases without changing the background or stored SH coefficients.
+  if (liftExposure) color.rgb = 0.99 * pow(max(color.rgb, vec3(0.0)), vec3(0.59)) + 0.015;
   vec3 p = cameraVector(center - eye);
   if (p.z <= near || rgba.a < 0.002 || center.y > ceiling) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -202,7 +205,7 @@ export class GaussianReconstructionView {
     this.program = program;
     this.buffer = gl.createBuffer();
     this.vertices = gl.createVertexArray();
-    this.uniforms = Object.fromEntries(['eye', 'right', 'up', 'forward', 'viewport', 'focal', 'near', 'ceiling']
+    this.uniforms = Object.fromEntries(['eye', 'right', 'up', 'forward', 'viewport', 'focal', 'near', 'ceiling', 'liftExposure']
       .map((name) => [name, gl.getUniformLocation(this.program, name)]));
     gl.bindVertexArray(this.vertices);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
@@ -259,7 +262,8 @@ export class GaussianReconstructionView {
     const { angle = .8, zoom = 1, panX = 0, panY = 0, cutaway = false } = view;
     const pitch = Math.max(-1.49, Math.min(1.49, view.pitch ?? .29));
     const focus = view.focus;
-    const signature = [width, height, angle, pitch, zoom, panX, panY, cutaway, focus?.x, focus?.y, focus?.z].join(':');
+    const signature = [width, height, angle, pitch, zoom, panX, panY, cutaway, view.enclosed, view.exposure,
+      focus?.x, focus?.y, focus?.z].join(':');
     if (signature === this.lastFrame) return true;
     this.lastFrame = signature;
 
@@ -275,7 +279,7 @@ export class GaussianReconstructionView {
     const focal = height * 1.20;
     const [maxX, maxY, maxZ] = model.max;
     const [minX, minY, minZ] = model.min;
-    const ceiling = cutaway ? minY + .78 * (maxY - minY) : maxY;
+    const ceiling = cutaway ? minY + (view.enclosed ? .50 : .78) * (maxY - minY) : maxY;
     const boundsCenter = [(minX + maxX) / 2, (minY + ceiling) / 2, (minZ + maxZ) / 2];
     const center = focus ? [focus.x, focus.y, focus.z] : boundsCenter;
     const radius = Math.max(.35, Math.hypot(...model.min.map((value, i) => model.max[i] - value)) / 2);
@@ -307,6 +311,7 @@ export class GaussianReconstructionView {
     gl.uniform1f(uniforms.focal, focal);
     gl.uniform1f(uniforms.near, Math.max(1e-5, radius * .0004));
     gl.uniform1f(uniforms.ceiling, cutaway ? ceiling : 1e9);
+    gl.uniform1i(uniforms.liftExposure, view.exposure ? 1 : 0);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, model.count);
     return true;
   }

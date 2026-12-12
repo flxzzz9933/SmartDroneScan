@@ -1,2 +1,9 @@
 .local-scenes.json
 __pycache__/
+.venv/
+.venv-*/
+*.ply
+flight.json
+flight.csv
+nbv.json
+mapper-output/

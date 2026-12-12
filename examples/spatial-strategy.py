@@ -22,10 +22,10 @@ class FlightClient:
         self.lease = {}
 
     def request(self, endpoint, payload=None):
-        body = None if payload is None else json.dumps(payload).encode('utf-8')
+        body = None if payload is None else json.dumps(payload, separators=(',', ':')).encode('utf-8')
         request = Request(self.base + endpoint, data=body, headers={'Content-Type': 'application/json'})
         try:
-            with urlopen(request, timeout=5) as response:
+            with urlopen(request, timeout=120 if endpoint == 'fit-gaussians' else 5) as response:
                 return json.load(response)
         except HTTPError as error:
             message = json.load(error).get('error')
@@ -36,7 +36,7 @@ class FlightClient:
         while time.monotonic() < deadline:
             state = self.request('state')
             if not state['connected']:
-                raise RuntimeError('The Spatial flight tab has disconnected.')
+                raise RuntimeError('In Benchmark, click Connect your algorithm and keep the tab visible.')
             if run_id is not None and state['runId'] != run_id:
                 raise RuntimeError('The Spatial flight run changed. Start the strategy again on the selected scene.')
             if predicate(state):
@@ -119,9 +119,42 @@ def choose_viewpoints(state, turn):
         yield {**base, 'position': pose['position'], 'cameraYaw': wrap(pose['cameraYaw'] + .60)}
 
 
-def fly(client, steps, choose, run_id):
+def mapping_frame(state):
+    """Send camera measurements only. Keep the policy's sparse depth image intact."""
+    camera = state['camera']
+    fields = ('position', 'forward', 'right', 'up', 'intrinsics', 'rgbDataUrl')
+    return {'observationId': state['observationId'], 'camera': {
+        **{key: camera[key] for key in fields},
+        'depth': camera.get('mappingDepth', camera['depth']),
+    }}
+
+
+def publish_map(client, frames, holdout=False):
+    # Include both ends of long histories, matching the workbench's sample selection.
+    last = len(frames) - 1
+    count = min(13, len(frames))
+    sampled = [frames[math.floor(i * last / (count - 1) + .5)] for i in range(count)]
+    payload = {'frames': sampled, 'publish': client.lease}
+    if holdout:
+        payload['holdoutId'] = sampled[count // 2]['observationId']
+    result = client.request('fit-gaussians', payload)
+    report = result['report']
+    print(f"    3DGS at observation {sampled[-1]['observationId']}: "
+          f"{report['gaussians']} splats, RGB MSE {report['initialLoss']:.6f} -> "
+          f"{report['finalLoss']:.6f} in {report['seconds']:.2f}s", flush=True)
+    if holdout:
+        metric = report['heldOut']
+        print(f"    Held-out observation {metric['observationId']}: "
+              f"RGB MSE {metric['initialLoss']:.6f} -> {metric['finalLoss']:.6f} "
+              f"({metric['pixels']} pixels)", flush=True)
+
+
+def fly(client, steps, choose, run_id, map_every=None, holdout=False):
+    frames = []
     for index in range(steps):
         state = client.await_state(lambda item: item['readyForCommand'], run_id)
+        if map_every and not frames:
+            frames.append(mapping_frame(state))
         for command in choose(state, index):
             queued = client.request('commands', {
                 **command, **client.lease,
@@ -140,6 +173,10 @@ def fly(client, steps, choose, run_id):
                 feedback = (f"  +{metrics['newVoxels']} voxels  total={metrics['observedVoxels']}"
                             if 'newVoxels' in metrics and 'observedVoxels' in metrics else '')
                 print(f"{index + 1:02d}  t={result['timeSeconds']:.2f}s  XYZ={pose['x']:.2f}, {pose['y']:.2f}, {pose['z']:.2f} m{feedback}", flush=True)
+                if map_every:
+                    frames.append(mapping_frame(result))
+                    if (index + 1) % map_every == 0 or index + 1 == steps:
+                        publish_map(client, frames, holdout)
                 break
             print(f"    Rejected: {result['lastCommand']['reason']}")
         else:
@@ -175,7 +212,13 @@ def main():
     parser.add_argument('--policy', type=Path, help='Python file exporting choose_viewpoints(state, turn).')
     parser.add_argument('--replay', type=Path, help='Optional path for a completed flight replay JSON.')
     parser.add_argument('--metrics', type=Path, help='Write per-observation metrics for the full run as CSV.')
+    parser.add_argument('--map-every', type=int, choices=range(1, 31), metavar='N',
+                        help='Fit and publish CPU 3DGS after every N arrivals (1–30) and at the final view.')
+    parser.add_argument('--holdout', action='store_true',
+                        help='Exclude the middle view from each fit and report its rendering error separately.')
     args = parser.parse_args()
+    if args.holdout and (not args.map_every or args.map_every < 2 or args.steps < 2):
+        parser.error('--holdout needs both --map-every and --steps to be at least 2.')
     try:
         client = FlightClient(args.url)
         name, choose = load_policy(args.policy) if args.policy else ('Depth clearance', choose_viewpoints)
@@ -185,7 +228,7 @@ def main():
         heartbeat = Thread(target=client.keep_alive, args=(stop,), daemon=True)
         heartbeat.start()
         try:
-            fly(client, args.steps, choose, state['runId'])
+            fly(client, args.steps, choose, state['runId'], args.map_every, args.holdout)
             if args.replay or args.metrics:
                 replay = client.request('replay')
                 if replay.get('runId') != state['runId']:
