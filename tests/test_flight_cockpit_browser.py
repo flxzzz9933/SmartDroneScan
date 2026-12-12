@@ -78,7 +78,12 @@ class FlightCockpitBrowserTests(unittest.TestCase):
                 ([startX, startY, startZ, startYaw]) => {
                   const { position, bodyYaw } = document.querySelector('#cameraViewer').dataset;
                   const [x, y, z] = position.split(', ').map(Number);
-                  return x !== startX && y > startY && z !== startZ && bodyYaw !== startYaw;
+                  const yaw = Number(startYaw) * Math.PI / 180;
+                  const dx = x - startX;
+                  const dz = z - startZ;
+                  const forward = dx * Math.cos(yaw) + dz * Math.sin(yaw);
+                  const right = -dx * Math.sin(yaw) + dz * Math.cos(yaw);
+                  return forward > .05 && right > .05 && y > startY + .05 && bodyYaw !== startYaw;
                 }
             """, arg=[*initial, body], timeout=12000)
             expect(phase).to_have_text('Live')
