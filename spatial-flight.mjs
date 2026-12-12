@@ -8,6 +8,7 @@ export const HORIZONTAL_FOV = 74 * Math.PI / 180;
 export const BODY_RADIUS = .10;
 export const PITCH_LIMIT = 80 * Math.PI / 180;
 export const MAX_MOVES = 300;
+const FLIGHT_DOMAIN_VERSION = 'supported-footprint-v1';
 const MAX_DISTANCE = 8;
 const TRANSLATION_RATE = 1.35;
 const YAW_RATE = Math.PI * .85;
@@ -104,14 +105,72 @@ export function syntheticScene(scene) {
   return { vertices: new Float32Array(vertices), bounds, transform };
 }
 
-export function createFlightWorld(scene, transform, bounds, vertices) {
+function intersectsCell(start, end, x0, z0, x1, z1) {
+  let enter = 0;
+  let leave = 1;
+  for (const [axis, min, max] of [['x', x0, x1], ['z', z0, z1]]) {
+    const from = start[axis];
+    const delta = end[axis] - from;
+    if (delta === 0) {
+      if (from < min || from > max) return false;
+      continue;
+    }
+    const a = (min - from) / delta;
+    const b = (max - from) / delta;
+    enter = Math.max(enter, Math.min(a, b));
+    leave = Math.min(leave, Math.max(a, b));
+    if (enter > leave) return false;
+  }
+  return true;
+}
+
+function supportedPath(scene, transform, support, index, requireCeiling) {
+  const { originX, originZ, cellSize } = transform;
+  const { width, height } = scene;
+  const min = { x: originX, z: originZ };
+  const max = { x: originX + cellSize * width, z: originZ + cellSize * height };
+  const valid = (start, end) => {
+    const minX = Math.min(start.x, end.x) - BODY_RADIUS;
+    const minZ = Math.min(start.z, end.z) - BODY_RADIUS;
+    const maxX = Math.max(start.x, end.x) + BODY_RADIUS;
+    const maxZ = Math.max(start.z, end.z) + BODY_RADIUS;
+    if (minX < min.x || maxX > max.x || minZ < min.z || maxZ > max.z) return false;
+    if (support) {
+      const cellX = (x) => Math.min(width - 1, Math.floor((x - originX) / cellSize));
+      const cellZ = (z) => Math.min(height - 1, Math.floor((z - originZ) / cellSize));
+      for (let z = cellZ(minZ); z <= cellZ(maxZ); z += 1) {
+        for (let x = cellX(minX); x <= cellX(maxX); x += 1) {
+          if (support[z * width + x]) continue;
+          const x0 = originX + x * cellSize;
+          const z0 = originZ + z * cellSize;
+          if (intersectsCell(start, end, x0 - BODY_RADIUS, z0 - BODY_RADIUS,
+            x0 + cellSize + BODY_RADIUS, z0 + cellSize + BODY_RADIUS)) return false;
+        }
+      }
+    }
+    if (!requireCeiling) return true;
+    const samples = Math.max(1, Math.ceil(distance(start, end) / .10));
+    for (let step = 0; step <= samples; step += 1) {
+      const at = coordinates.map((axis) => start[axis] + (end[axis] - start[axis]) * step / samples);
+      const down = index.ray(at, [0, -1, 0], DEPTH_RANGE);
+      const up = index.ray(at, [0, 1, 0], DEPTH_RANGE);
+      if (down === null || up === null || down < BODY_RADIUS || up < BODY_RADIUS) return false;
+    }
+    return true;
+  };
+  return { valid, info: { version: FLIGHT_DOMAIN_VERSION, min, max, requireCeiling } };
+}
+
+export function createFlightWorld(scene, transform, bounds, vertices, { support, requireCeiling = false } = {}) {
   const index = new TriangleIndex(vertices);
   const inBounds = (position) => coordinates.every((axis) =>
     position[axis] >= bounds.min[axis] + BODY_RADIUS && position[axis] <= bounds.max[axis] - BODY_RADIUS);
   const collides = (start, end) => index.blocked(vector(start), vector(end), BODY_RADIUS);
+  const domain = supportedPath(scene, transform, support, index, requireCeiling);
   const occupied = new Set(scene.obstacles.map(({ x, y }) => y * scene.width + x));
   const cells = [scene.start];
   const queued = new Set([scene.start.y * scene.width + scene.start.x]);
+  let legacyStart;
   for (const cell of cells) {
     for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const x = cell.x + dx;
@@ -125,30 +184,33 @@ export function createFlightWorld(scene, transform, bounds, vertices) {
     for (const climb of [0, .16, -.16, .32, -.32, .48, -.48]) {
       const start = worldFromGrid(transform, cell, transform.flightY + climb);
       if (inBounds(start) && !collides(start, start)) {
-        // Start facing a clear interior direction, rather than assuming how the asset is oriented.
         const headings = Array.from({ length: 8 }, (_, i) => i * Math.PI / 4 - Math.PI / 2);
-        const look = headings.reduce((best, yaw) => {
-          const range = index.ray(vector(start), [Math.cos(yaw), 0, Math.sin(yaw)], DEPTH_RANGE) ?? DEPTH_RANGE;
-          return range > best.range ? { yaw, range } : best;
-        }, { yaw: 0, range: -1 });
-        return { bounds, index, inBounds, collides, start: { position: start, bodyYaw: wrapAngle(look.yaw), cameraYaw: 0, cameraPitch: -.08 } };
+        const rays = headings.map((yaw) => ({
+          yaw, range: index.ray(vector(start), [Math.cos(yaw), 0, Math.sin(yaw)], DEPTH_RANGE),
+        }));
+        const facing = (heading) => ({ position: start, bodyYaw: wrapAngle(heading.yaw), cameraYaw: 0, cameraPitch: -.08 });
+        legacyStart ??= facing(rays.reduce((best, ray) => (ray.range ?? DEPTH_RANGE) > (best.range ?? DEPTH_RANGE) ? ray : best));
+        if (domain.valid(start, start)) {
+          const look = rays.reduce((best, ray) => (ray.range ?? 0) > (best.range ?? 0) ? ray : best);
+          return { bounds, index, inBounds, collides, legacyStart, start: facing(look), flightDomain: domain.info, inFlightDomain: domain.valid };
+        }
       }
     }
   }
   throw new Error('No clear starting position for a 10 cm drone near the navigation grid.');
 }
 
-export function sampleDepth(index, pose) {
+export function sampleDepth(index, pose, width = DEPTH_WIDTH, height = DEPTH_HEIGHT) {
   const camera = cameraBasis(pose);
   const origin = vector(camera.position);
   const forward = vector(camera.forward);
   const right = vector(camera.right);
   const up = vector(camera.up);
-  const intrinsics = cameraIntrinsics(DEPTH_WIDTH, DEPTH_HEIGHT);
+  const intrinsics = cameraIntrinsics(width, height);
   const values = [];
   const points = [];
-  for (let y = 0; y < DEPTH_HEIGHT; y += 1) {
-    for (let x = 0; x < DEPTH_WIDTH; x += 1) {
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
       const u = (x - intrinsics.cx) / intrinsics.fx;
       const v = (intrinsics.cy - y) / intrinsics.fy;
       const direction = forward.map((axis, i) => axis + u * right[i] + v * up[i]);
@@ -163,7 +225,7 @@ export function sampleDepth(index, pose) {
 export class SpatialFlight {
   constructor(world, scene, runId) {
     this.world = world;
-    this.scene = { ...scene, bounds: world.bounds, bodyRadius: BODY_RADIUS };
+    this.scene = { ...scene, bounds: world.bounds, bodyRadius: BODY_RADIUS, ...(world.flightDomain && { flightDomain: world.flightDomain }) };
     this.runId = runId;
     this.start = world.start;
     this.pose = this.start;
@@ -186,6 +248,9 @@ export class SpatialFlight {
     if (travel > MAX_DISTANCE) return { reason: 'The maximum travel per command is 8 m.' };
     if (!this.world.inBounds(position)) return { reason: 'The target is outside the flight bounds for the drone radius.' };
     if (this.world.collides(this.pose.position, position)) return { reason: 'The straight-line path intersects scene geometry at the drone radius.' };
+    if (this.world.inFlightDomain && !this.world.inFlightDomain(this.pose.position, position)) {
+      return { reason: 'The swept drone would leave the mapped flight area.' };
+    }
     const seconds = Math.max(.2, travel / TRANSLATION_RATE,
       Math.abs(wrapAngle(bodyYaw - this.pose.bodyYaw)) / YAW_RATE,
       Math.abs(wrapAngle(cameraYaw - this.pose.cameraYaw)) / GIMBAL_RATE,
@@ -229,7 +294,13 @@ export function restoreReplay(raw, world, scene) {
     throw new Error('Open the scene used to record this flight before loading its replay.');
   }
   if (!Array.isArray(raw.segments) || raw.segments.length > MAX_MOVES || typeof raw.runId !== 'string') throw new Error('Invalid flight recording.');
-  const flight = new SpatialFlight(world, scene, raw.runId);
+  const legacy = !raw.scene.flightDomain && world.legacyStart;
+  const level = world.start.cameraYaw === 0 && world.start.cameraPitch === 0;
+  const recordedWorld = legacy ? {
+    ...world, start: level ? { ...world.legacyStart, cameraYaw: 0, cameraPitch: 0 } : world.legacyStart,
+    flightDomain: null, inFlightDomain: null,
+  } : world;
+  const flight = new SpatialFlight(recordedWorld, scene, raw.runId);
   const initial = raw.initialPose;
   if (!initial?.position || !coordinates.every((axis) => initial.position[axis] === flight.start.position[axis]) ||
     !['bodyYaw', 'cameraYaw', 'cameraPitch'].every((field) => initial[field] === flight.start[field])) {

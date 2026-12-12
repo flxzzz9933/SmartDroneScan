@@ -11,6 +11,15 @@
   <script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
 </head>
 <body>
+  <svg class="preview-filters" width="0" height="0" aria-hidden="true" focusable="false">
+    <filter id="preview-shadow-lift" color-interpolation-filters="sRGB">
+      <feComponentTransfer>
+        <feFuncR type="gamma" amplitude=".99" exponent=".59" offset=".015"/>
+        <feFuncG type="gamma" amplitude=".99" exponent=".59" offset=".015"/>
+        <feFuncB type="gamma" amplitude=".99" exponent=".59" offset=".015"/>
+      </feComponentTransfer>
+    </filter>
+  </svg>
   <header class="appnav">
     <a class="brand" href="./">SmartDroneScan</a>
     <div class="mode-picker" aria-label="Flight mode" role="group">
@@ -25,7 +34,8 @@
         <div><h1 id="selectedTask">Flight Workbench</h1><p id="scene-note" role="status">Loading scene…</p></div>
         <span id="phase" class="badge">Loading</span>
       </header>
-      <section class="workspace-tools" aria-label="Scene and flight setup">
+      <aside class="workspace-tools" aria-label="Flight workflow">
+        <h2 class="workflow-heading">Choose scene</h2>
         <div class="row scene-tools">
           <label class="field scene-picker"><span id="sceneLabel">Scene</span><select id="scene" aria-labelledby="sceneLabel" disabled></select></label>
           <button type="button" id="showSceneImport" aria-expanded="false" aria-controls="sceneImport">Import your scene</button>
@@ -42,15 +52,32 @@
           <p class="controlhint" id="sceneImportStatus" role="status">Choose a self-contained GLB. A navigation JSON is optional. Files stay in this browser.</p>
         </section>
         <section class="panel external-controls" id="externalControls" aria-label="External algorithm setup" hidden>
+          <h2>Plan flight</h2>
+          <div class="row external-actions">
+            <button id="previewAlgorithm" type="button">Preview next waypoint</button>
+          </div>
+          <p id="waypointStatus" hidden></p>
+          <h2>Fly and reconstruct</h2>
           <div class="row external-actions">
             <button class="primary" id="runExampleAlgorithm" type="button" aria-describedby="algorithmSummary">Run example algorithm</button>
-            <button id="showExternalSetup" type="button" aria-expanded="false" aria-controls="externalSetup">Connect your algorithm</button>
-            <button id="replayAlgorithm" type="button" aria-describedby="algorithmSummary" disabled>Replay this algorithm flight</button>
           </div>
           <strong id="spatialApi" role="status">Ready for an algorithm</strong>
-          <p id="algorithmSummary" role="status">The browser example uses depth to choose six viewpoints on the selected scene. Replay the recorded flight when the algorithm stops.</p>
+          <p id="algorithmSummary" role="status">Plan from live depth, then run an out-and-back survey and build an RGB-D surface.</p>
           <button id="examplePracticeScene" type="button" hidden>Try Inspection Lab</button>
+          <h2>Review or try a policy</h2>
+          <div class="row external-actions">
+            <button id="replayAlgorithm" type="button" aria-describedby="algorithmSummary" disabled>Replay this algorithm flight</button>
+            <button id="showExternalSetup" type="button" aria-expanded="false" aria-controls="externalSetup">Connect your algorithm</button>
+          </div>
           <div id="externalSetup" class="external-setup" hidden>
+            <details class="policy-editor" open>
+              <summary>Try a waypoint recipe in this browser</summary>
+              <label class="field"><span>Relative moves in metres and degrees</span><textarea id="policyRecipe" rows="8" spellcheck="false"></textarea></label>
+              <p>Translate or turn the drone and set its gimbal. The browser turns each JSON move into an XYZ viewpoint and submits it to the same flight API.</p>
+              <div class="row"><button id="runPolicyRecipe" type="button">Run waypoint recipe</button></div>
+              <p id="policyOutput" role="status">Edit the moves or run the example as written.</p>
+              <p>In your own program, read <code>GET state</code>, attach, and submit these viewpoints with <code>POST commands</code>.</p>
+            </details>
             <p id="externalNextStep">Start the local SmartDroneScan server, then open its address in your browser.</p>
             <div class="row">
               <button id="connectAlgorithm" type="button" hidden>Disconnect external connection</button>
@@ -67,22 +94,22 @@
           </div>
         </section>
         <div class="tasklist" id="taskList" hidden></div>
-      </section>
+      </aside>
       <div class="fourviews" id="fourViews">
         <section class="panel viewpanel routepanel" aria-labelledby="map-heading">
           <div class="viewhead">
-            <h2 id="map-heading"><span class="viewnumber">1</span> Flight map</h2>
+            <h2 id="map-heading">Flight map</h2>
             <div class="row"><button id="mapZoomIn" type="button" aria-label="Zoom in on map">+</button><button id="mapZoomOut" type="button" aria-label="Zoom out on map">−</button><button id="mapFocus" type="button">Locate drone</button><button id="mapReset" type="button">Fit</button><button type="button" data-fullscreen="mapViewport">Full screen</button></div>
           </div>
           <div class="mapviewport viewport" id="mapViewport"><button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button><canvas id="map" role="img" aria-label="Flight map"></canvas></div>
-          <div class="legend" aria-label="Map legend"><span class="route">Route</span><span class="target">Target</span><span class="camera">Camera heading</span><span id="gridLegend">Shaded floor is observed</span><span id="spatialLegend" class="route" hidden>Body heading</span></div>
+            <div class="legend" aria-label="Map legend"><span class="route">Flown route</span><span class="target">Next waypoint</span><span class="camera">Camera heading</span><span id="gridLegend">Shaded floor is observed</span><span id="spatialLegend" hidden>Flight boundary <span class="depth-hits">· Depth hits</span></span></div>
         </section>
         <section class="panel viewpanel" aria-labelledby="observed-heading">
           <div class="viewhead">
-            <h2 id="observed-heading"><span class="viewnumber">2</span> Reconstruction</h2>
+            <h2 id="observed-heading">Reconstruction</h2>
             <div class="row">
               <label class="followlabel"><input id="showObservations" type="checkbox">Observations</label>
-              <label class="followlabel" id="observationFollow" hidden><input id="splatFollow" type="checkbox" checked>Follow flight</label>
+              <label class="followlabel" id="observationFollow" hidden><input id="splatFollow" type="checkbox">Follow flight</label>
               <label class="followlabel" id="reconstructionCutawayControl" hidden><input id="reconstructionCutaway" type="checkbox">Cutaway</label>
               <button id="splatDrone" type="button" hidden>Locate drone</button>
               <button id="splatReset" type="button">Overview</button>
@@ -93,7 +120,7 @@
             <button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button>
             <canvas id="reconstructionView" role="img" aria-label="External Gaussian reconstruction" hidden></canvas>
             <canvas id="observedView" role="img" aria-label="Flight observations in 3D" hidden></canvas>
-            <div id="reconstructionEmpty" class="viewport-empty"><strong>No reconstruction at this time</strong><p>Import a Gaussian PLY for this scene or publish one from an external algorithm.</p></div>
+            <div id="reconstructionEmpty" class="viewport-empty"><strong>Waiting for RGB-D observations</strong><p>Fly to a visible surface or open a Gaussian PLY from an external mapper.</p></div>
           </div>
           <div id="reconstructionTools" class="row reconstruction-tools">
             <label class="field"><span>Gaussian PLY at current time</span><input type="file" id="reconstructionFile" accept=".ply,application/octet-stream"></label>
@@ -105,8 +132,8 @@
         </section>
         <section class="panel viewpanel camera-panel" aria-labelledby="camera-heading">
           <div class="viewhead">
-            <h2 id="camera-heading"><span class="viewnumber">3</span> Drone camera</h2>
-            <div class="row"><label class="followlabel"><input id="cameraCandidates" type="checkbox" checked>Target marker</label><button type="button" data-fullscreen="cameraViewport">Full screen</button></div>
+            <h2 id="camera-heading">Drone camera</h2>
+            <div class="row"><button id="previewExposure" type="button" aria-pressed="false" title="Brighten the camera and scene previews" hidden>Exposure lift</button><label class="followlabel"><input id="cameraCandidates" type="checkbox" checked>3D waypoint</label><button type="button" data-fullscreen="cameraViewport">Full screen</button></div>
           </div>
           <div class="cameraimage viewport" id="cameraViewport">
             <button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button>
@@ -123,7 +150,7 @@
         </section>
         <section class="panel viewpanel" aria-labelledby="scene-heading">
           <div class="viewhead">
-            <h2 id="scene-heading"><span class="viewnumber">4</span> Ground truth</h2>
+            <h2 id="scene-heading">Ground truth</h2>
             <div class="row"><label id="cutawayControl" class="followlabel" hidden><input id="sceneCutaway" type="checkbox" checked>Cutaway</label><label class="followlabel"><input id="sceneFollow" type="checkbox">Follow replay</label><button id="sceneDrone" type="button">Locate drone</button><button id="sceneReset" type="button">Overview</button><button type="button" data-fullscreen="sceneViewport">Full screen</button></div>
           </div>
           <div class="inspectviewport viewport" id="sceneViewport"><button class="exitfullscreen" type="button" data-exitfullscreen>Exit full screen</button><canvas id="sceneViewer" role="img" aria-label="Ground-truth scene geometry and drone route"></canvas></div>

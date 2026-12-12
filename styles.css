@@ -39,6 +39,14 @@ small { color: var(--muted); }
 .workbench-shell { max-width: 1920px; margin: auto; padding: 12px 18px 24px; }
 .mainwork { min-width: 0; }
 .workspace-tools { display: grid; gap: 8px; margin-bottom: 10px; }
+.workflow-heading { display: none; }
+.policy-editor textarea {
+  resize: vertical; width: 100%; min-height: 132px; max-height: 200px; padding: 7px;
+  color: var(--text); background: #101720; border: 1px solid #485972; border-radius: 6px;
+  font: 11px/1.4 ui-monospace, Consolas, monospace;
+}
+.external-controls h2:not(:first-child) { margin-top: 7px; padding-top: 9px; border-top: 1px solid var(--line); }
+#waypointStatus { color: var(--gold); font-variant-numeric: tabular-nums; }
 .scene-tools { gap: 8px; align-items: end; }
 .scene-picker { width: min(310px, 100%); }
 .scene-tools button, .scene-tools .badge { margin-bottom: 1px; }
@@ -96,6 +104,11 @@ small { color: var(--muted); }
 .viewport:fullscreen { width: 100vw; height: 100vh; border-radius: 0; }
 canvas { display: block; background: #0e1822; border-radius: 7px; width: 100%; }
 .viewport canvas { height: 100%; display: block; border-radius: 0; }
+.preview-filters { position: absolute; }
+#cameraViewer.lift-exposure, #sceneViewer.lift-exposure, #observedView.lift-exposure:not([data-layer="depth"]) {
+  filter: url("#preview-shadow-lift");
+}
+#previewExposure[aria-pressed="true"] { border-color: var(--blue); color: var(--blue); }
 .mapviewport canvas, .inspectviewport canvas { touch-action: none; cursor: grab; }
 .mapviewport canvas:active, .inspectviewport canvas:active { cursor: grabbing; }
 .exitfullscreen { display: none; }
@@ -123,12 +136,47 @@ canvas { display: block; background: #0e1822; border-radius: 7px; width: 100%; }
 .reconstruction-tools { align-items: end; }
 .viewport-empty { display: grid; align-content: center; justify-items: center; height: 100%; padding: 16px; gap: 4px; text-align: center; }
 .viewport-empty p { color: var(--muted); font-size: 12px; }
+
+body[data-flight-mode="external"] {
+  --bg: #10161e;
+  --panel: #1a2330;
+  --line: #3b4758;
+  --mint: #abc7ff;
+}
+body[data-flight-mode="external"] button.primary { color: #15233b; }
+
+@media (min-width: 960px) {
+  body[data-flight-mode="external"] .mainwork {
+    display: grid; min-width: 0; align-items: start; gap: 0 12px;
+    grid-template-columns: 238px minmax(0, 1fr);
+    grid-template-areas: "heading heading" "workflow views" "workflow transport";
+  }
+  body[data-flight-mode="external"] .selectionheading { grid-area: heading; }
+  body[data-flight-mode="external"] .workspace-tools {
+    grid-area: workflow; overflow: auto; max-height: calc(100dvh - 115px);
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 11px;
+  }
+  body[data-flight-mode="external"] .workflow-heading { display: block; }
+  body[data-flight-mode="external"] .scene-picker { width: 100%; }
+  body[data-flight-mode="external"] .external-controls { padding: 8px 0 1px; border: 0; border-top: 1px solid var(--line); border-radius: 0; }
+  body[data-flight-mode="external"] .external-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
+  body[data-flight-mode="external"] .external-actions button { text-align: left; }
+  body[data-flight-mode="external"] .scene-tools { align-items: center; }
+  body[data-flight-mode="external"] #gimbalToggle { margin-left: 0; }
+  body[data-flight-mode="external"] .fourviews { grid-area: views; }
+  body[data-flight-mode="external"] .transport { grid-area: transport; }
+  body[data-flight-mode="external"] .cameraimage:not(:fullscreen),
+  body[data-flight-mode="external"] #splatViewport:not(:fullscreen) { height: clamp(225px, 30vh, 390px); }
+  body[data-flight-mode="external"] .mapviewport:not(:fullscreen),
+  body[data-flight-mode="external"] #sceneViewport:not(:fullscreen) { height: clamp(145px, 20vh, 238px); }
+}
 .cameraimage[data-mesh] .crosshair { top: 50%; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; color: var(--muted); font-size: 10px; }
 .viewpanel .legend, .controlhint { margin-top: 5px; color: #a7bdcc; font-size: 11px; }
 .legend .route { color: var(--mint); }
 .legend .target { color: var(--gold); }
 .legend .camera { color: var(--blue); }
+.legend .depth-hits { color: #74dbca; }
 #qualityDetails { margin-top: 11px; scroll-margin-top: 66px; }
 #coverage-chart { height: 170px; margin-top: 8px; }
 .tablewrap { overflow: auto; }

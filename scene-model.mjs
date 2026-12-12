@@ -195,7 +195,6 @@ export class MeshSceneViews {
     sunlight.position.set(2, 8, 4);
     this.scene.add(sunlight);
     const { cellSize, flightY, floorY } = navigation.transform;
-    this.center = model.bounds.getCenter(new THREE.Vector3());
     this.radius = Math.max(model.bounds.getSize(new THREE.Vector3()).length() / 2, cellSize * 2);
     const near = Math.max(.003, Math.min(.02, cellSize * .03));
     const far = Math.max(100, this.radius * 30);
@@ -216,12 +215,15 @@ export class MeshSceneViews {
 
     this.spatial = new THREE.Group();
     this.cloud = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color: '#82e5d2', size: .028 }));
+    this.rgbdSurface = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({
+      side: THREE.DoubleSide, vertexColors: true,
+    }));
     this.spatialTrip = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#70e2c2', depthTest: false }));
     this.spatialPlan = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#ffd086', depthTest: false }));
     this.spatialDrone = new THREE.Mesh(new THREE.SphereGeometry(BODY_RADIUS, 10, 8), new THREE.MeshBasicMaterial({ color: '#b0ffed', depthTest: false }));
     this.cameraDirection = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), .38, 0x9ecaff, .09, .045);
     this.bodyDirection = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), .28, 0x70e2c2, .07, .038);
-    this.spatial.add(this.cloud, this.spatialTrip, this.spatialPlan, this.spatialDrone, this.bodyDirection, this.cameraDirection);
+    this.spatial.add(this.cloud, this.rgbdSurface, this.spatialTrip, this.spatialPlan, this.spatialDrone, this.bodyDirection, this.cameraDirection);
     this.spatial.visible = false;
     this.scene.add(this.spatial);
   }
@@ -275,11 +277,11 @@ export class MeshSceneViews {
     context.drawImage(this.renderer.domElement, 0, 0, width, height);
   }
 
-  positionOrbit(view, eye, cutaway) {
+  positionOrbit(view, eye, cutaway, bounds = this.model.bounds) {
     const focused = view.follow || view.center;
-    const { min, max } = this.model.bounds;
+    const { min, max } = bounds;
     const top = cutaway ? Math.min(max.y, Math.max(min.y, this.cutaway[0].constant)) : max.y;
-    const center = view.follow ? eye : view.center ? this.world(view.center) : this.center.clone();
+    const center = view.follow ? eye : view.center ? this.world(view.center) : bounds.getCenter(new THREE.Vector3());
     if (!focused) center.y = (min.y + top) / 2;
     const outward = new THREE.Vector3(Math.sin(view.angle), .72, Math.cos(view.angle)).normalize();
     let distance = Math.max(this.navigation.transform.cellSize * 5, this.radius * .60);
@@ -348,17 +350,29 @@ export class MeshSceneViews {
     this.renderer.localClippingEnabled = false;
   }
 
-  captureSpatial(pose) {
+  captureSpatial(pose, { pixels = false, encode = true } = {}) {
     this.spatialCameraOnly();
     this.renderer.setSize(CAMERA_WIDTH, CAMERA_HEIGHT, false);
     this.fpv.aspect = CAMERA_WIDTH / CAMERA_HEIGHT;
     this.setSpatialCamera(pose);
     this.fpv.updateProjectionMatrix();
     this.renderer.render(this.scene, this.fpv);
-    return this.renderer.domElement.toDataURL('image/png');
+    const frame = {};
+    if (encode) frame.rgbDataUrl = this.renderer.domElement.toDataURL('image/png');
+    if (pixels) {
+      if (!this.sensor2D) {
+        const canvas = document.createElement('canvas');
+        canvas.width = CAMERA_WIDTH;
+        canvas.height = CAMERA_HEIGHT;
+        this.sensor2D = canvas.getContext('2d', { willReadFrequently: true });
+      }
+      this.sensor2D.drawImage(this.renderer.domElement, 0, 0);
+      frame.pixels = this.sensor2D.getImageData(0, 0, CAMERA_WIDTH, CAMERA_HEIGHT);
+    }
+    return frame;
   }
 
-  drawSpatial(pose, history, points, target, canvases, observedView, overviewView, cutaway) {
+  drawSpatial(pose, history, points, target, canvases, observedView, overviewView, cutaway, rgbd, observations) {
     this.spatialCameraOnly();
     this.paint(canvases.camera, this.fpv, () => this.setSpatialCamera(pose));
     const asVector = ({ x, y, z }) => new THREE.Vector3(x, y, z);
@@ -370,6 +384,14 @@ export class MeshSceneViews {
       this.spatialPoints = points;
       update(this.cloud, points);
     }
+    if (this.surfaceFrame !== rgbd) {
+      this.surfaceFrame = rgbd;
+      this.rgbdSurface.geometry.dispose();
+      this.rgbdSurface.geometry = new THREE.BufferGeometry()
+        .setAttribute('position', new THREE.BufferAttribute(rgbd.positions, 3))
+        .setAttribute('color', new THREE.BufferAttribute(rgbd.colors, 3));
+      this.rgbdSurface.geometry.computeBoundingBox();
+    }
     update(this.spatialTrip, [...history, pose.position]);
     update(this.spatialPlan, target ? [pose.position, target] : []);
     const eye = asVector(pose.position);
@@ -379,15 +401,18 @@ export class MeshSceneViews {
     this.cameraDirection.position.copy(eye);
     this.cameraDirection.setDirection(asVector(cameraBasis(pose).forward));
     this.spatial.visible = true;
-    this.spatialPlan.visible = Boolean(target);
     for (const [canvas, view, observedOnly] of [[canvases.observed, observedView, true], [canvases.overview, overviewView, false]]) {
       this.model.root.visible = !observedOnly;
-      this.cloud.visible = observedOnly;
+      this.cloud.visible = observedOnly && observations;
+      this.rgbdSurface.visible = observedOnly && !observations;
+      this.spatialPlan.visible = !observedOnly && Boolean(target);
+      this.spatialTrip.visible = this.spatialDrone.visible = this.cameraDirection.visible = this.bodyDirection.visible = !observedOnly || observations;
       this.renderer.localClippingEnabled = cutaway && !observedOnly;
       if (this.renderer.localClippingEnabled) {
         for (const material of this.geometryMaterials) material.clippingPlanes = this.cutaway;
       }
-      this.paint(canvas, this.orbit, () => this.positionOrbit(view, eye, cutaway && !observedOnly));
+      const framing = observedOnly && !observations && rgbd.faces ? this.rgbdSurface.geometry.boundingBox : undefined;
+      this.paint(canvas, this.orbit, () => this.positionOrbit(view, eye, cutaway && !observedOnly, framing));
     }
     this.model.root.visible = true;
   }

@@ -350,5 +350,5 @@ export function deriveSceneNavigation(vertices, {
     width, height, obstacles, start,
     cameraRange: cameraRange ?? Math.min(MAX_RANGE, Math.max(1, Math.round(1 / cellSize))),
   });
-  return { scene, transform };
+  return { scene, transform, support: floor };
 }

@@ -6,7 +6,7 @@ The local Python server relays decisions between a controller and the browser's 
 
 Run `python3 serve_workbench.py --port 8000` from the repository root. Open the [External algorithm workbench](http://127.0.0.1:8000/?mode=external), select a scene, and click **Connect your algorithm**. Keep the browser open while the controller runs. **Connection address and example commands** shows the address for this tab. The status stays at **Waiting for the first viewpoint** until the attached program submits a command. Click **Replay this algorithm flight** when the program finishes.
 
-**Run example algorithm** starts a six-viewpoint browser client using the same attachment, observation, command, heartbeat, and release endpoints. The example chooses viewpoints from the selected scene's live depth.
+**Run example algorithm** starts a fresh six-viewpoint survey using the same attachment, observation, command, heartbeat, and release endpoints. **Try a waypoint recipe in this browser** runs editable relative moves through the same protocol. Its numeric JSON fields are `forward`, `right`, and `up` in metres, and `bodyTurn`, `cameraTurn`, and `cameraTilt` in degrees.
 
 | Method and path | Purpose |
 | --- | --- |
@@ -59,11 +59,11 @@ Use the values from the current state before choosing a target. The values below
 
 To turn a depth sample at column `u` and row `v` into a world point, multiply `forward + ((u - cx) / fx) * right + ((cy - v) / fy) * up` by the sample value, then add `camera.position`. Use `fx`, `fy`, `cx`, and `cy` from `camera.depth` for depth, and from `camera.intrinsics` for the RGB image. Pixel coordinates begin at the upper-left pixel center at `(0, 0)`. The sparse depth uses the first mesh intersection and treats surfaces as opaque.
 
-State also includes scene identity, flight bounds, and the drone radius. Each command requests a straight segment of up to 8 m, with translation and camera rotation interpolated over the same time interval. The simulator checks the swept drone volume along the segment. Compose longer routes as multiple accepted decisions. Full scene meshes and the overview are available for simulation and review. Give an observation-driven policy its camera observation and pose.
+State also includes scene identity, flight bounds, the drone radius, and `scene.flightDomain`. Its `min` and `max` are the horizontal envelope of the map. The browser checks the full swept segment against scene triangles and supported floor cells inside this envelope. Enclosed Replica entries also check for surfaces above and below the sampled path. Each command requests a straight segment of up to 8 m, with translation and rotation interpolated over the same time interval. Compose longer routes with multiple accepted decisions.
 
 ## Replay and scene data
 
-The four views share the same replay position. Download a replay from the workbench or save the replay endpoint response. The recording includes completed segments and final command outcomes, including rejection reasons. Import the JSON after opening the same scene and orientation. The workbench reconstructs the replay from the recorded flight time and poses. Keep your PLY files alongside exported replays so you can load them again at the corresponding replay time.
+The four views share the same replay position. The recording includes completed segments and final command outcomes, including rejection reasons. On import, open the same scene and orientation. The workbench re-renders RGB-D at the recorded poses and rebuilds the surface up to the selected time. Keep your PLY files alongside exported replays to load external snapshots at their corresponding replay times.
 
 ## Publish reconstruction snapshots
 
@@ -83,6 +83,6 @@ For each snapshot, write a finished binary little-endian Gaussian PLY with a dis
 
 `POST /api/flight/v1/reconstructions` returns HTTP 201 and a `url` scoped to the active run. The server uses the time associated with the observation, and the workbench displays the latest published snapshot at or before the timeline position. Preserve each snapshot file after publishing so earlier timeline positions remain available. Up to 120 snapshots per run are accepted. The PLY renderer uses base spherical-harmonic color, log-scale, quaternion rotation, and opacity from each Gaussian. The replay JSON records the flight and command history. PLY snapshots can be imported separately in window 2.
 
-For a working controller, run the Python example with `--help` or follow the quick start. Its `--policy` option calls `choose_viewpoints(state, turn)`, where `turn` is the zero-based decision number in this process. Yield one or more pose dictionaries with the run and observation fields. The example tries them in order when the simulator rejects a candidate. Set `STRATEGY_NAME` in the policy file to control the label shown in the browser. [Python controller](../examples/spatial-strategy.py), [panoramic policy](../examples/survey-strategy.py), [quick start](../README.md#fly-a-3d-scene)
+For a working controller, run the Python example with `--help` or follow the quick start. Its `--policy` option calls `choose_viewpoints(state, turn)`, where `turn` is the zero-based decision number in this process. Yield one or more dictionaries with `position`, `bodyYaw`, `cameraYaw`, and `cameraPitch`. The CLI adds the current run, observation, and attachment identifiers before sending the command. Add these identifiers yourself when calling HTTP directly. The example tries poses in order when the simulator rejects a candidate. Set `STRATEGY_NAME` in the policy file to control the label shown in the browser. [Python controller](../examples/spatial-strategy.py), [panoramic policy](../examples/survey-strategy.py), [quick start](../README.md#fly-a-3d-scene)
 
 The [scene catalog and grid comparison API](simulator-api.md) explains local datasets, scene units, mesh format constraints, and the optional two-dimensional baseline.

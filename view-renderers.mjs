@@ -96,6 +96,7 @@ export function drawFlightMap(canvas, run, frame, pose, view, palette) {
   for (let y = 0; y < scene.height; y += 1) {
     for (let x = 0; x < scene.width; x += 1) {
       const cell = y * scene.width + x;
+      if (run.support && !run.support[cell]) continue;
       context.fillStyle = blocked[cell] ? '#617586' : visible.has(cell) ? palette.visible
         : observed.has(cell) ? palette.observed : '#243646';
       context.fillRect(left + x * size + .4, top + y * size + .4, size - .8, size - .8);
@@ -103,7 +104,29 @@ export function drawFlightMap(canvas, run, frame, pose, view, palette) {
   }
   context.strokeStyle = '#435a6d';
   context.lineWidth = 1;
-  context.strokeRect(left, top, scene.width * size, scene.height * size);
+  if (!run.support) {
+    context.strokeRect(left, top, scene.width * size, scene.height * size);
+  } else {
+    const supported = (x, y) => x >= 0 && y >= 0 && x < scene.width && y < scene.height && run.support[y * scene.width + x];
+    context.strokeStyle = '#a2adc3';
+    context.beginPath();
+    for (let y = 0; y < scene.height; y += 1) {
+      for (let x = 0; x < scene.width; x += 1) {
+        if (!supported(x, y)) continue;
+        const u = left + x * size;
+        const v = top + y * size;
+        for (const [dx, dy, x0, y0, x1, y1] of [
+          [-1, 0, u, v, u, v + size], [1, 0, u + size, v, u + size, v + size],
+          [0, -1, u, v, u + size, v], [0, 1, u, v + size, u + size, v + size],
+        ]) {
+          if (supported(x + dx, y + dy)) continue;
+          context.moveTo(x0, y0);
+          context.lineTo(x1, y1);
+        }
+      }
+    }
+    context.stroke();
+  }
   if (run.spatial) {
     for (const cell of frame.observed) dot(context, ...center(cell), Math.min(2, size * .20), '#74dbca');
   }

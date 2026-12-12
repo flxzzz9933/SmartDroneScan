@@ -3,14 +3,18 @@ import {
   poseDuring, relativeViewpoint, restoreReplay, sampleDepth, syntheticScene,
 } from './spatial-flight.mjs';
 import { drawFlightMap } from './view-renderers.mjs';
-import { EXAMPLE_NAME, EXAMPLE_VIEWPOINTS, runExampleAlgorithm } from './example-algorithm.mjs';
+import {
+  DEFAULT_RECIPE, EXAMPLE_NAME, EXAMPLE_VIEWPOINTS, RECIPE_NAME, exampleViewpoints,
+  parseWaypointRecipe, runExampleAlgorithm,
+} from './example-algorithm.mjs';
+import { combineRgbdSurfaces, rgbdSurface } from './rgbd-surface.mjs';
 
 const byId = (name) => document.getElementById(name);
 const rad = Math.PI / 180;
 const headingDegrees = (yaw) => ((Math.round(yaw / rad) + 540) % 360) - 180;
 const runId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, '0')).join('');
 const palette = { route: '#70e2c2', observed: '#315f59', visible: '#4f9586' };
-const defaultAlgorithmSummary = 'The browser example uses depth to choose six viewpoints on the selected scene. Replay the recorded flight when the algorithm stops.';
+const defaultAlgorithmSummary = 'Plan from live depth, then run an out-and-back survey and build an RGB-D surface.';
 const keyboard = {
   w: ['forward', .25], s: ['forward', -.25], a: ['right', -.25], d: ['right', .25],
   r: ['up', .20], f: ['up', -.20], q: ['bodyTurn', -.28], e: ['bodyTurn', .28],
@@ -50,11 +54,26 @@ export class SpatialWorkbench {
     this.look = { yaw: 0, pitch: 0 };
     this.animator = this.animate.bind(this);
     const { camera } = canvases;
+    byId('policyRecipe').value = JSON.stringify(DEFAULT_RECIPE, null, 2);
+    byId('previewAlgorithm').addEventListener('click', () => this.previewExample());
+    byId('runPolicyRecipe').addEventListener('click', () => {
+      const status = byId('policyOutput');
+      try {
+        const recipe = parseWaypointRecipe(byId('policyRecipe').value);
+        status.removeAttribute('data-error');
+        status.textContent = 'Validated recipe. Starting a fresh flight…';
+        this.startExample(recipe);
+      } catch (error) {
+        status.textContent = error instanceof SyntaxError ? 'The recipe is not valid JSON.' : error.message;
+        status.dataset.error = '';
+      }
+    });
     byId('spatialDemo').addEventListener('click', () => this.demo());
     byId('spatialReset').addEventListener('click', () => this.reset());
     byId('spatialLoad').addEventListener('change', (event) => this.load(event.target));
     byId('openReplay').addEventListener('click', () => byId('spatialLoad').click());
     byId('gimbalToggle').addEventListener('click', () => this.toggleGimbal());
+    byId('previewExposure').addEventListener('click', () => this.setPreviewExposure(!this.previewExposure));
     byId('showExternalSetup').addEventListener('click', () => this.toggleExternalSetup());
     byId('runExampleAlgorithm').addEventListener('click', () => {
       if (this.exampleRun) {
@@ -151,9 +170,13 @@ export class SpatialWorkbench {
         geometry = syntheticScene(layout);
         this.metadata = { id: layout.id, name: layout.name, source: 'Synthetic scene', fingerprint: `synthetic-v1-${layout.id}` };
       }
-      this.world = createFlightWorld(layout, geometry.transform, geometry.bounds, geometry.vertices);
+      this.world = createFlightWorld(layout, geometry.transform, geometry.bounds, geometry.vertices, {
+        support: mesh?.navigation.support,
+        requireCeiling: mesh?.enclosedFlightDomain,
+      });
       this.layout = layout;
       this.mesh = mesh;
+      this.setPreviewExposure(mesh?.enclosedFlightDomain === true);
       this.transform = geometry.transform;
       if (!mesh) {
         const model = models.buildSyntheticModel(geometry.vertices, geometry.bounds);
@@ -182,7 +205,16 @@ export class SpatialWorkbench {
     this.ownedViews = this.views = this.flight = null;
     this.world = null;
     this.reconstructions = [];
+    this.setPreviewExposure(false);
     this.showControls(false);
+  }
+
+  setPreviewExposure(enabled) {
+    this.previewExposure = enabled;
+    byId('previewExposure').setAttribute('aria-pressed', String(enabled));
+    for (const canvas of [this.canvases.camera, this.canvases.observed, this.canvases.overview]) {
+      canvas.classList.toggle('lift-exposure', enabled);
+    }
   }
 
   releaseInputs() {
@@ -210,6 +242,7 @@ export class SpatialWorkbench {
     byId('spatialControls').hidden = !active || this.controlMode !== 'manual';
     byId('externalControls').hidden = !active || this.controlMode !== 'external';
     byId('gimbalToggle').hidden = byId('spatialReset').hidden = byId('openReplay').hidden = !active;
+    byId('previewExposure').hidden = !active;
     if (!active) {
       this.canvases.camera.removeAttribute('tabindex');
       this.canvases.camera.removeAttribute('aria-describedby');
@@ -236,6 +269,9 @@ export class SpatialWorkbench {
     this.lastCommand = null;
     this.algorithmArrivals = 0;
     this.exampleSummary = null;
+    this.nextWaypoint = null;
+    byId('waypointStatus').hidden = true;
+    byId('policyOutput').textContent = 'Edit the moves or run the example as written.';
     this.reviewTime = null;
     this.readOnly = false;
     this.samples = [];
@@ -292,9 +328,12 @@ export class SpatialWorkbench {
     button.hidden = !bridgeReady;
     button.textContent = this.connection ? 'Disconnect external connection' : 'Enable external connection';
     button.disabled = Boolean(this.exampleRun) || (!this.connection && busy);
+    const available = bridgeReady && this.flight && !this.loadingScene && !this.readOnly && !this.flight.segment && !attached;
     const example = byId('runExampleAlgorithm');
     example.textContent = this.exampleRun ? 'Stop example' : 'Run example algorithm';
-    example.disabled = this.exampleRun ? this.exampleRun.controller.signal.aborted : !bridgeReady || busy || attached;
+    example.disabled = this.exampleRun ? this.exampleRun.controller.signal.aborted : !available;
+    byId('previewAlgorithm').disabled = !available || Boolean(this.exampleRun) || !this.live;
+    byId('runPolicyRecipe').disabled = !available || Boolean(this.exampleRun);
     byId('replayAlgorithm').disabled = Boolean(this.exampleRun || this.flight?.segment || attached)
       || !(this.algorithmArrivals || (this.readOnly && this.flight?.segments.length));
     const status = byId('spatialApi');
@@ -379,37 +418,73 @@ export class SpatialWorkbench {
     byId('examplePracticeScene').hidden = !this.exampleSummary?.practice || this.metadata?.source === 'Bundled GLB sample';
   }
 
-  async startExample() {
-    if (!this.endpoint || !this.live || this.exampleRun || this.flight.segment || this.connection?.strategy?.status === 'connected') return;
+  showWaypoint(target, ordinal) {
+    this.nextWaypoint = target ? { target, ordinal } : null;
+    const status = byId('waypointStatus');
+    status.textContent = target ? `Waypoint ${ordinal} · XYZ ${stringifyPosition(target.position)} m` : '';
+    status.hidden = !target;
+    this.draw();
+  }
+
+  previewExample() {
+    if (!this.live || this.flight.segment) return;
+    if (this.flight.segments.length) this.reset();
+    const state = { ...this.observation, gimbalEnabled: this.gimbal };
+    const candidates = exampleViewpoints(state, 0);
+    const target = candidates.find((item) => !this.flight.plan(this.gimbalPose(item)).reason);
+    if (!target) {
+      this.setExampleSummary('No safe waypoint from this position. Reset the flight to plan from the launch point.', true);
+      return;
+    }
+    this.showWaypoint(target, 1);
+    this.setExampleSummary('The dashed line shows the validated first waypoint. Run example algorithm to fly the survey.');
+  }
+
+  async startExample(recipe = null) {
+    if (!this.endpoint || !this.flight || this.readOnly || this.loadingScene || this.exampleRun || this.flight.segment
+      || this.connection?.strategy?.status === 'connected') return;
+    if (this.flight.segments.length || !this.live) this.reset();
     const task = { flight: this.flight, controller: new AbortController() };
     this.exampleRun = task;
     const current = () => this.exampleRun === task && this.flight === task.flight;
-    this.setExampleSummary(`Starting ${EXAMPLE_NAME} on ${this.layout.name}…`);
+    const name = recipe ? RECIPE_NAME : EXAMPLE_NAME;
+    const total = recipe?.length ?? EXAMPLE_VIEWPOINTS;
+    this.setExampleSummary(`Starting ${name} on ${this.layout.name}…`);
     this.draw();
     try {
       this.connect();
-      const { moved } = await runExampleAlgorithm({
+      const { moved, steps } = await runExampleAlgorithm({
         endpoint: this.endpoint, runId: task.flight.runId, signal: task.controller.signal,
+        recipe,
+        validate: (target) => this.flight.plan(this.gimbalPose(target)).reason,
+        preview: (target, turn) => {
+          if (!current()) return;
+          this.setExampleSummary(`Planned waypoint ${turn} of ${total}. The dashed line is the route to the next target.`);
+          this.showWaypoint(target, turn);
+        },
         checkConnection: () => {
           if (this.connection?.error) throw new Error(this.connection.state);
         },
         progress: ({ status, turn, reason }) => {
           if (!current() || task.controller.signal.aborted) return;
-          const label = `Viewpoint ${turn} of ${EXAMPLE_VIEWPOINTS}`;
+          const label = `Viewpoint ${turn} of ${total}`;
           const messages = {
-            connected: `${EXAMPLE_NAME} connected. Choosing the first viewpoint…`,
+            connected: `${name} connected. Choosing the first viewpoint…`,
             received: `${label} received by the flight API.`,
             arrived: `${label} reached.`,
             retry: `${label} rejected. ${reason} Trying another viewpoint.`,
           };
           this.setExampleSummary(messages[status], { error: status === 'retry' });
+          if (recipe) byId('policyOutput').textContent = messages[status];
         },
       });
       if (!current()) return;
+      const count = `${steps} viewpoint${steps === 1 ? '' : 's'}`;
       const message = moved
-        ? `${EXAMPLE_VIEWPOINTS} viewpoints recorded. Replay this algorithm flight to watch from the beginning.`
-        : `${EXAMPLE_VIEWPOINTS} camera views recorded. No safe translation was found in this scene.`;
+        ? `${count} recorded. Replay this algorithm flight to watch from the beginning.`
+        : `${count} recorded at a fixed position. No safe translation was found in this scene.`;
       this.setExampleSummary(message, { heading: 'Example flight complete', practice: !moved });
+      if (recipe) byId('policyOutput').textContent = message;
     } catch (error) {
       if (!current()) return;
       const stopped = task.controller.signal.aborted;
@@ -419,10 +494,11 @@ export class SpatialWorkbench {
         error: !stopped,
         practice: !stopped && !this.connection?.error && error.status !== 409,
       });
+      if (recipe) byId('policyOutput').textContent = this.exampleSummary.message;
     } finally {
       if (current()) {
         this.exampleRun = null;
-        if (this.flight) this.draw();
+        this.showWaypoint(null);
       }
     }
   }
@@ -437,11 +513,12 @@ export class SpatialWorkbench {
     const { flight } = this;
     const { pose, timeSeconds } = flight;
     const { depth, points } = sampleDepth(this.world.index, pose);
-    this.samples.push({ timeSeconds, points });
+    const sensor = this.views.captureSpatial(pose, { pixels: true, encode: Boolean(this.connection) });
+    this.samples.push({ timeSeconds, points, pose, surface: this.surfaceFromPixels(pose, sensor.pixels) });
     this.observationId += 1;
     this.observation = {
       schema: FLIGHT_SCHEMA, runId: flight.runId, scene: flight.scene, observationId: this.observationId, timeSeconds, pose,
-      camera: { ...cameraBasis(pose), intrinsics: cameraIntrinsics(), depth },
+      camera: { ...cameraBasis(pose), intrinsics: cameraIntrinsics(), depth, rgbDataUrl: sensor.rgbDataUrl },
     };
     if (this.connection) this.captureRGB();
     this.dirty = true;
@@ -449,7 +526,19 @@ export class SpatialWorkbench {
   }
 
   captureRGB() {
-    this.observation.camera.rgbDataUrl ??= this.views.captureSpatial(this.observation.pose);
+    this.observation.camera.rgbDataUrl ??= this.views.captureSpatial(this.observation.pose).rgbDataUrl;
+  }
+
+  surfaceFromPixels(pose, pixels) {
+    const { depth } = sampleDepth(this.world.index, pose, 32, 18);
+    return rgbdSurface(pose, depth, pixels);
+  }
+
+  reconstructionFrame() {
+    return {
+      runId: this.flight.runId, time: this.displayed.time, reconstructions: this.reconstructions,
+      rgbdFaces: this.rgbd?.faces ?? 0, rgbdFrames: Math.max(0, this.cachedSampleCount),
+    };
   }
 
   async sync() {
@@ -503,7 +592,7 @@ export class SpatialWorkbench {
       }
       if (Array.isArray(data.reconstructions)) {
         this.reconstructions = data.reconstructions;
-        this.onFrame?.({ runId: flight.runId, time: this.displayed.time, reconstructions: this.reconstructions });
+        this.onFrame?.(this.reconstructionFrame());
       }
     } catch (error) {
       if (this.connection === connection) {
@@ -726,10 +815,13 @@ export class SpatialWorkbench {
       this.flight = replay;
       this.algorithmArrivals = replay.commandHistory.filter(({ source, status }) => source === 'model' && status === 'arrived').length;
       this.exampleSummary = null;
+      this.nextWaypoint = null;
+      byId('waypointStatus').hidden = true;
+      byId('policyOutput').textContent = 'Edit the moves or run the example as written.';
       this.reconstructions = [];
       this.readOnly = true;
       this.reviewTime = 0;
-      this.samples = [{ timeSeconds: 0, points: sampleDepth(this.world.index, replay.start).points }];
+      this.samples = [{ timeSeconds: 0, pose: replay.start }];
       for (const segment of replay.segments) this.samples.push({ timeSeconds: segment.end, pose: segment.to });
       this.cachedSampleCount = -1;
       this.status('Replay loaded. Play or drag the timeline.');
@@ -750,12 +842,18 @@ export class SpatialWorkbench {
         sample.points ??= sampleDepth(this.world.index, sample.pose).points;
         return sample.points;
       });
+      this.rgbd = combineRgbdSurfaces(this.samples.slice(0, sampleCount).map((sample) => {
+        sample.surface ??= this.surfaceFromPixels(sample.pose, this.views.captureSpatial(sample.pose, { pixels: true, encode: false }).pixels);
+        return sample.surface;
+      }));
+      const support = this.mesh?.navigation.support;
       this.mapHits = [...new Map(this.points.map((position) => {
         const projected = gridFromWorld(this.transform, position);
         const x = Math.floor(projected.x);
         const y = Math.floor(projected.y);
         return [y * this.layout.width + x, { x, y }];
-      })).values()].filter(({ x, y }) => x >= 0 && y >= 0 && x < this.layout.width && y < this.layout.height);
+      })).values()].filter(({ x, y }) => x >= 0 && y >= 0 && x < this.layout.width && y < this.layout.height
+        && (!support || support[y * this.layout.width + x]));
     }
     const head = this.projectedPose;
     const track = [flight.start.position, ...flight.segments.filter(({ end }) => end <= time + 1e-6).map(({ to }) => to.position)];
@@ -763,11 +861,15 @@ export class SpatialWorkbench {
       const { x, y } = gridFromWorld(this.transform, position);
       return { x: x - .5, y: y - .5 };
     };
-    const target = this.targetMarker.checked && segment && time < segment.end ? segment.to.position : null;
+    const target = segment && time < segment.end ? segment.to.position : this.live ? this.nextWaypoint?.target.position : null;
     const trail = track.map((position) => ({ position: gridCenter(position) }));
     const frame = { step: trail.length - 1, observed: this.mapHits, visible: [], waypoint: target && gridCenter(target), path: target ? [head, gridCenter(target)] : [] };
-    drawFlightMap(this.map, { scene: this.layout, frames: trail, spatial: true }, frame, head, this.mapView, palette);
-    this.views.drawSpatial(pose, track, this.points, target, this.canvases, this.observedView, this.overviewView, this.cutaway.checked);
+    drawFlightMap(this.map, { scene: this.layout, frames: trail, spatial: true, support: this.mesh?.navigation.support }, frame, head, this.mapView, palette);
+    this.onFrame?.(this.reconstructionFrame());
+    const observations = byId('showObservations').checked;
+    this.canvases.observed.dataset.layer = observations ? 'depth' : 'surface';
+    this.views.drawSpatial(pose, track, this.points, this.targetMarker.checked ? target : null,
+      this.canvases, this.observedView, this.overviewView, this.cutaway.checked, this.rgbd, observations);
 
     const yaw = headingDegrees(pose.bodyYaw + pose.cameraYaw);
     const bodyYaw = headingDegrees(pose.bodyYaw);
@@ -776,7 +878,9 @@ export class SpatialWorkbench {
     byId('selectedTask').textContent = this.layout.name;
     byId('phase').textContent = this.loadingScene ? 'Loading' : flight.segment ? 'In flight' : !this.live ? 'Replay' : 'Live';
     byId('frameTime').textContent = `XYZ ${stringifyPosition(pose.position)} m${this.live ? '' : ' · replay'}`;
-    byId('viewerInfo').textContent = `${sampleCount} viewpoint${sampleCount === 1 ? '' : 's'} · ${this.points.length.toLocaleString('en')} depth samples · drag to orbit`;
+    byId('viewerInfo').textContent = observations
+      ? `${sampleCount} viewpoint${sampleCount === 1 ? '' : 's'} · ${this.points.length.toLocaleString('en')} depth samples`
+      : `RGB-D surface · ${sampleCount} viewpoint${sampleCount === 1 ? '' : 's'} · ${this.rgbd.faces.toLocaleString('en')} surface patches`;
     byId('sceneInfo').textContent = 'Source geometry and 3D flight path · drag to orbit';
     delete this.canvases.camera.dataset.step;
     this.canvases.camera.dataset.position = stringifyPosition(pose.position);
@@ -785,7 +889,10 @@ export class SpatialWorkbench {
     this.canvases.camera.dataset.pitch = String(pitch);
     this.canvases.camera.setAttribute('aria-label', `Drone camera at XYZ ${stringifyPosition(pose.position)} meters`);
     this.canvases.overview.setAttribute('aria-label', `${this.layout.name} geometry, drone, and 3D route`);
-    this.canvases.observed.setAttribute('aria-label', `${this.points.length} observed depth samples in 3D`);
+    this.canvases.observed.dataset.rgbdFaces = String(this.rgbd.faces);
+    this.canvases.observed.dataset.rgbdFrames = String(sampleCount);
+    this.canvases.observed.setAttribute('aria-label', observations
+      ? `${this.points.length} observed depth samples in 3D` : `RGB-D surface with ${this.rgbd.faces} patches from ${sampleCount} viewpoints`);
     const scrubber = byId('scrubber');
     scrubber.step = 'any';
     const maxTime = flight.segment?.end ?? flight.timeSeconds;
@@ -825,6 +932,5 @@ export class SpatialWorkbench {
       this.canvases.camera.removeAttribute('aria-describedby');
     }
     this.updateConnection();
-    this.onFrame?.({ runId: flight.runId, time, reconstructions: this.reconstructions });
   }
 }

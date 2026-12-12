@@ -19,7 +19,7 @@ BROWSER = os.environ.get('SMARTDRONESCAN_TEST_BROWSER')
 @unittest.skipUnless(BROWSER, 'Set SMARTDRONESCAN_TEST_BROWSER to run the cockpit browser regressions.')
 class FlightCockpitBrowserTests(unittest.TestCase):
     @contextmanager
-    def workbench(self, catalog=SceneCatalog()):
+    def workbench(self, catalog=SceneCatalog(), mode=None):
         from playwright.sync_api import sync_playwright
 
         with WorkbenchServer(0, catalog) as server, sync_playwright() as playwright:
@@ -27,7 +27,7 @@ class FlightCockpitBrowserTests(unittest.TestCase):
             thread.start()
             url = f'http://127.0.0.1:{server.server_port}/'
             browser = playwright.chromium.launch(executable_path=BROWSER, args=[
-                '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+                '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-gpu-shader-disk-cache',
             ])
 
             def request(endpoint, payload=None):
@@ -38,7 +38,7 @@ class FlightCockpitBrowserTests(unittest.TestCase):
 
             try:
                 page = browser.new_page(viewport={'width': 1280, 'height': 900})
-                page.goto(url)
+                page.goto(url + (f'?mode={mode}' if mode else ''))
                 yield page, request
             finally:
                 browser.close()
@@ -47,15 +47,15 @@ class FlightCockpitBrowserTests(unittest.TestCase):
     def test_flight_axes_gimbal_and_read_only_replay(self):
         from playwright.sync_api import expect
 
-        with self.workbench() as (page, request):
+        with self.workbench(mode='spatial') as (page, request):
             camera = page.locator('#cameraViewer')
             phase = page.locator('#phase')
             expect(phase).to_have_text('Live', timeout=15000)
             expect(page.locator('#selectedTask')).to_have_text('Inspection Lab')
             self.assertEqual(page.locator('#fourViews > section').count(), 4)
-            expect(page.locator('#reconstructionEmpty')).to_be_visible()
-            expect(page.locator('#observedView')).to_be_hidden()
-            expect(page.get_by_role('heading', name='4 Ground truth')).to_be_visible()
+            expect(page.locator('#reconstructionEmpty')).to_be_hidden()
+            expect(page.locator('#observedView')).to_be_visible()
+            expect(page.get_by_role('heading', name='Ground truth')).to_be_visible()
             with self.assertRaises(HTTPError) as manual_has_no_lease:
                 request('state')
             self.assertEqual(manual_has_no_lease.exception.code, 404)
@@ -167,9 +167,10 @@ class FlightCockpitBrowserTests(unittest.TestCase):
     def test_external_mode_keeps_the_scene_and_rejects_prior_run_commands(self):
         from playwright.sync_api import expect
 
-        with self.workbench() as (page, request):
+        with self.workbench(mode='spatial') as (page, request):
             expect(page.locator('#phase')).to_have_text('Live', timeout=15000)
             selected = page.locator('#scene').input_value()
+            expect(page.get_by_role('button', name='External algorithm')).to_be_enabled()
             page.get_by_role('button', name='External algorithm').click()
             expect(page.locator('#scene')).to_have_value(selected)
             expect(page.locator('#spatialControls')).to_be_hidden()
@@ -219,9 +220,14 @@ class FlightCockpitBrowserTests(unittest.TestCase):
 
         with self.workbench() as (page, request):
             expect(page.locator('#phase')).to_have_text('Live', timeout=20000)
-            page.get_by_role('button', name='External algorithm').click()
+            expect(page.get_by_role('button', name='External algorithm')).to_have_attribute('aria-pressed', 'true')
             example = page.get_by_role('button', name='Run example algorithm')
             replay_button = page.get_by_role('button', name='Replay this algorithm flight')
+            surface = page.locator('#observedView')
+            initial_faces = int(surface.get_attribute('data-rgbd-faces'))
+            self.assertGreater(initial_faces, 0)
+            page.get_by_role('button', name='Preview next waypoint').click()
+            expect(page.locator('#waypointStatus')).to_contain_text('Waypoint 1')
             expect(example).to_be_visible()
             expect(page.get_by_role('button', name='Connect your algorithm')).to_be_visible()
             expect(page.get_by_role('button', name='Import your scene')).to_be_visible()
@@ -239,6 +245,8 @@ class FlightCockpitBrowserTests(unittest.TestCase):
             self.assertGreaterEqual(endpoints.count(('commands', 202)), 6)
             flight = request('replay')
             self.assertEqual(len(flight['segments']), 6)
+            self.assertGreater(int(surface.get_attribute('data-rgbd-faces')), initial_faces)
+            expect(surface).to_have_attribute('data-rgbd-frames', '7')
             self.assertEqual(sum(record['source'] == 'model' and record['status'] == 'arrived'
                                  for record in flight['commandHistory']), 6)
             self.assertTrue(any(
@@ -255,6 +263,9 @@ class FlightCockpitBrowserTests(unittest.TestCase):
             expect(page.locator('#play')).to_have_text('Pause replay')
             expect(page.locator('#play')).to_have_text('Play replay', timeout=15000)
             self.assertAlmostEqual(float(slider.input_value()), end, places=8)
+            slider.press('Home')
+            expect(surface).to_have_attribute('data-rgbd-faces', str(initial_faces))
+            expect(surface).to_have_attribute('data-rgbd-frames', '1')
             page.locator('#latest').click()
             strategy = request('strategy/attach', {'runId': flight['runId'], 'name': 'Follow-up controller'})
             expect(page.locator('#spatialApi')).to_have_text('Algorithm connected · Follow-up controller')
@@ -275,7 +286,7 @@ class FlightCockpitBrowserTests(unittest.TestCase):
         ), 'catalog-lab')
         with self.workbench(catalog) as (page, _):
             expect(page.locator('#phase')).to_have_text('Live', timeout=25000)
-            expect(page.get_by_role('button', name='Free flight')).to_have_attribute('aria-pressed', 'true')
+            expect(page.get_by_role('button', name='External algorithm')).to_have_attribute('aria-pressed', 'true')
             expect(page.locator('#scene')).to_have_value('dataset:catalog-lab')
             expect(page.locator('#scene-source')).to_have_text('Local scene library')
             page.get_by_label('Scene', exact=True).select_option('dataset:catalog-second')

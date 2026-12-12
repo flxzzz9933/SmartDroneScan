@@ -37,13 +37,16 @@ const lanes = [
 ];
 const mapView = { zoom: 1, follow: false, center: null, panX: 0, panY: 0 };
 const viewDefaults = { angle: -.56, zoom: 1, center: null };
-const observedView = { ...viewDefaults, follow: true };
+const observedView = { ...viewDefaults, follow: false };
 const overviewView = { ...viewDefaults, follow: false };
 const reconstructionDefaults = { ...viewDefaults, pitch: .29 };
 const reconstructionOrbit = { ...reconstructionDefaults };
 const reconstructionCutaway = byId("reconstructionCutaway");
 const initialMode = new URLSearchParams(location.search).get("mode");
-let mode = ["external", "grid"].includes(initialMode) ? initialMode : "spatial";
+const served = Boolean(document.querySelector('meta[name="smartdronescan-flight-api"]').content);
+let mode = ["spatial", "external", "grid"].includes(initialMode) ? initialMode : served ? "external" : "spatial";
+const viewGrid = byId("fourViews");
+viewGrid.prepend(camera.closest(".viewpanel"), observed.closest(".viewpanel"));
 const spatial = new SpatialWorkbench({
   canvases: meshCanvases, map, mapView, observedView, overviewView, targetMarker, cutaway, onFrame: updateReconstruction,
 });
@@ -76,17 +79,18 @@ let reconstructionCount = 0;
 
 function showReconstruction() {
   const observation = byId("showObservations").checked;
-  observed.hidden = !observation;
-  for (const id of ["observationFollow", "splatDrone", "viewerInfo"]) byId(id).hidden = !observation;
   const loaded = Boolean(reconstructionCount && !reconstructionLoading);
+  const rgbd = mode !== "grid" && Boolean(reconstructionFrame?.rgbdFaces) && !loaded;
+  observed.hidden = !observation && !rgbd;
+  for (const id of ["observationFollow", "splatDrone", "viewerInfo"]) byId(id).hidden = observed.hidden;
   reconstructionCanvas.hidden = observation || !loaded;
   byId("reconstructionCutawayControl").hidden = observation || !loaded;
-  byId("reconstructionEmpty").hidden = observation || loaded;
+  byId("reconstructionEmpty").hidden = observation || loaded || rgbd;
   byId("reconstructionEmpty").firstElementChild.textContent =
-    reconstructionLoading ? "Loading Gaussian reconstruction…" : "No reconstruction at this time";
+    reconstructionLoading ? "Loading Gaussian reconstruction…" : "Waiting for RGB-D observations";
   byId("reconstructionEmpty").lastElementChild.textContent = mode === "grid"
     ? "Open Free flight or External algorithm to view Gaussian reconstructions."
-    : "Import a Gaussian PLY for this scene or publish one from an external algorithm.";
+    : "Fly to a visible surface or open a Gaussian PLY from an external mapper.";
   byId("reconstructionTools").hidden = mode === "grid" || observation;
   byId("reconstructionStatus").hidden = mode === "grid" || observation;
   byId("clearReconstruction").hidden = !importedReconstruction;
@@ -94,6 +98,7 @@ function showReconstruction() {
 }
 
 async function updateReconstruction(frame) {
+  const surfaceChanged = Boolean(reconstructionFrame?.rgbdFaces) !== Boolean(frame?.rgbdFaces);
   reconstructionFrame = frame;
   if (importedReconstruction && importedReconstruction.runId !== frame?.runId) importedReconstruction = null;
   const local = importedReconstruction?.timeSeconds <= frame?.time ? importedReconstruction : null;
@@ -102,7 +107,10 @@ async function updateReconstruction(frame) {
     .sort((a, b) => b.timeSeconds - a.timeSeconds)[0];
   const candidate = local ?? published;
   const id = candidate && `${frame.runId}/${candidate.id}`;
-  if (id === activeReconstruction?.id || (!candidate && !activeReconstruction)) return;
+  if (id === activeReconstruction?.id || (!candidate && !activeReconstruction)) {
+    if (surfaceChanged) showReconstruction();
+    return;
+  }
   const request = candidate ? { id } : null;
   activeReconstruction = request;
   reconstructionCount = 0;
@@ -491,7 +499,10 @@ async function importScene(getFile, { sample = false, dataset = null, restore = 
     const old = imported;
     selectedScene = dataset ? datasetSelection(dataset.id) : importedId;
     const source = dataset?.dataset ?? (sample || restore?.sample ? "Bundled GLB sample" : "Browser GLB file");
-    imported = { navigation, views, triangles, selection: selectedScene, source, fromSidecar: Boolean(sidecar) };
+    imported = {
+      navigation, views, triangles, selection: selectedScene, source, fromSidecar: Boolean(sidecar),
+      enclosedFlightDomain: dataset?.enclosedFlightDomain === true,
+    };
     if (!dataset) savedBrowserFile = { file, name, axis, sidecar, sample: sample || restore?.sample };
     if (dataset) {
       candidateFile = null;
@@ -660,6 +671,7 @@ function bindOrbit(canvas, view, prefix) {
 
 prepareControls();
 function updateModeButtons() {
+  document.body.dataset.flightMode = mode;
   for (const button of modeButtons) button.setAttribute("aria-pressed", String(button.dataset.flightMode === mode));
 }
 updateModeButtons();

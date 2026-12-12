@@ -122,7 +122,10 @@ def fly(client, steps, choose, run_id):
     for index in range(steps):
         state = client.await_state(lambda item: item['readyForCommand'], run_id)
         for command in choose(state, index):
-            queued = client.request('commands', {**command, **client.lease})
+            queued = client.request('commands', {
+                **command, **client.lease,
+                'runId': state['runId'], 'observationId': state['observationId'],
+            })
             command_id = queued['commandId']
 
             def finished(item):

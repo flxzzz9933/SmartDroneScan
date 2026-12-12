@@ -36,7 +36,7 @@ STATIC_FILES = {
     '/styles.css': ('styles.css', 'text/css; charset=utf-8'),
     **{f'/{name}.mjs': (f'{name}.mjs', 'text/javascript; charset=utf-8') for name in (
         'app', 'simulator', 'scene-model', 'scene-navigation', 'view-renderers',
-        'spatial-flight', 'spatial-geometry', 'spatial-workbench', 'gaussian-reconstruction', 'example-algorithm',
+        'spatial-flight', 'spatial-geometry', 'spatial-workbench', 'gaussian-reconstruction', 'example-algorithm', 'rgbd-surface',
     )},
     **{f'/vendor/{name}.js': (f'vendor/{name}.js', 'text/javascript; charset=utf-8') for name in (
         'three.module', 'GLTFLoader', 'BufferGeometryUtils',
@@ -55,6 +55,7 @@ class SceneAsset:
     model: Path
     navigation: Path | None
     navigation_options: dict
+    enclosed_flight_domain: bool = False
 
     def entry(self):
         model_url = f'./api/scenes/{self.id}/model.glb'
@@ -67,6 +68,7 @@ class SceneAsset:
             'sizeBytes': self.model.stat().st_size,
             **({'navigationUrl': f'./api/scenes/{self.id}/navigation.json'} if self.navigation else {}),
             **({'navigationOptions': self.navigation_options} if self.navigation_options else {}),
+            **({'enclosedFlightDomain': True} if self.enclosed_flight_domain else {}),
         }
 
 
@@ -197,7 +199,8 @@ def load_catalog(manifest, asset_roots=(), default_scene=None):
             if legacy:
                 continue
             raise ValueError(f'{scene_id}: {error}') from error
-        scenes.append(SceneAsset(scene_id, name, dataset, up, model, navigation, options))
+        enclosed = record.get('evaluationDomain') == 'room-interior-vertical-rays-v1'
+        scenes.append(SceneAsset(scene_id, name, dataset, up, model, navigation, options, enclosed))
 
     ids = {scene.id for scene in scenes}
     if not scenes:

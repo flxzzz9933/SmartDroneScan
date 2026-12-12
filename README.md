@@ -1,8 +1,8 @@
 # SmartDroneScan
 
-SmartDroneScan is a 3D drone simulator for testing next-best-view policies in indoor scenes. Fly with the keyboard or run your own controller in a separate process. The simulator checks each path against the scene geometry and returns RGB, sparse depth, and the actual camera pose. A shared timeline links the flight map, external 3D Gaussian reconstruction, drone camera, and source scene.
+SmartDroneScan is a 3D drone simulator for testing next-best-view policies in indoor scenes. Fly with the keyboard or run your own controller in a separate process. The simulator checks the whole path against scene geometry and the mapped flight area. A shared timeline links the camera, flown route, ground truth, and the reconstruction built from the flight's RGB-D observations.
 
-![Completed six-viewpoint algorithm flight in Inspection Lab with its route, first-person camera, ground-truth scene, and replay controls](docs/media/spatial-flight.png)
+![Inspection Lab algorithm replay showing the RGB-D surface, first-person camera, flown route, and ground-truth scene](docs/media/spatial-flight.png)
 
 Open the [Inspection Lab flight replay](examples/inspection-lab-flight.json) from the repository. Select **Inspection Lab** in **Free flight**, choose **Open replay**, and click **Play replay**.
 
@@ -20,11 +20,15 @@ Open the [workbench](http://127.0.0.1:8000/). With no dataset configured, the bu
 
 ### Try an algorithm from the workbench
 
-Open **External algorithm**, choose a scene, and click **Run example algorithm**. The browser's depth survey uses the same HTTP session and viewpoint commands as an independent controller. It chooses six viewpoints from live depth, and the simulator checks each path before moving. The panel shows the connection, accepted or rejected actions, and completion. Click **Replay this algorithm flight** to watch from the beginning. **Export replay** saves the flight as JSON and **Open replay** loads it on the matching scene.
+The local workbench opens in **External algorithm**. Choose a scene and click **Preview next waypoint** to see the candidate path and target XYZ. **Run example algorithm** starts a fresh flight, uses live depth to choose three outbound viewpoints, and travels back along the confirmed route for three more views. The map distinguishes the dashed next segment from the flown route. The reconstruction grows at recorded viewpoints and follows the shared timeline.
+
+Click **Replay this algorithm flight** to start playback from the first pose. **Export replay** saves the trajectory as JSON. **Open replay** restores its camera poses and rebuilds the RGB-D surface on the matching scene.
 
 ### Connect your own algorithm
 
-In **External algorithm**, click **Connect your algorithm** and keep the workbench tab open. Use the exact address under **Connection address and example commands**. Start your program in a separate terminal and check that its name appears in the workbench. A connected program starts the drone moving when it sends its first valid viewpoint.
+Click **Connect your algorithm** to see the in-browser waypoint recipe and the local HTTP connection. Open **Try a waypoint recipe in this browser**, edit the relative moves in metres and degrees, then click **Run waypoint recipe**. The browser converts each move to an absolute XYZ and gimbal command using the current observation. The editor accepts bounded numeric JSON and shows the outcome on the same map, camera, and reconstruction.
+
+To use your own program, keep the workbench tab open and use the address under **Connection address and example commands**. The workbench displays the connected program's name and waits for its first valid viewpoint.
 
 ```bash
 python3 examples/spatial-strategy.py --url http://127.0.0.1:8000 --steps 6 --replay flight.json
@@ -33,7 +37,7 @@ python3 examples/spatial-strategy.py --url http://127.0.0.1:8000 --steps 6 --pol
 
 On Windows, use `py -3.11` in place of `python3`. **Depth clearance** uses sparse depth to choose positions with room to move and saves a replay in `flight.json`. **Panoramic survey** takes successive headings at the same position. Let the first program finish before starting the second. To compare from the same starting pose, use **Reset flight** and reconnect before starting the next program.
 
-Pass `--policy /path/to/my_policy.py` to run a Python file that defines `choose_viewpoints(state, turn)`, or implement the HTTP interface in any language. [Spatial flight API](docs/spatial-flight-api.md)
+Pass `--policy /path/to/my_policy.py` to run a Python file that defines `choose_viewpoints(state, turn)`. Yield target position and orientation. The CLI supplies the run and observation identifiers. Controllers can also implement the HTTP interface directly. [Spatial flight API](docs/spatial-flight-api.md)
 
 ## Fly your own scene
 
@@ -46,11 +50,13 @@ From PowerShell, pass your original Replica project location to the launcher. Us
 .\Launch-SmartDroneScan.cmd --manifest "D:\SmartDroneScan Research\simulator_app\web\scenes.json" --asset-root "D:\SmartDroneScan Research" --default-scene replica-room_0 --port 8001
 ```
 
-## View a 3D Gaussian reconstruction
+## Review a reconstruction
 
-Open the matching scene and choose a **Gaussian PLY** in window 2. The PLY should share the scene's origin, axes, and scale. Choose its up axis before import. The viewer projects each oriented 3D Gaussian into an ellipse and composites it using the exported opacity and base color. It supports standard binary little-endian 3DGS PLY exports with up to 1,000,000 splats, limited to 256 MiB, and uses the base color for higher-order exports.
+**RGB-D surface** shows colored patches built from the camera image and optical depth at each recorded viewpoint. The current timeline position determines which viewpoints contribute. Toggle **Observations** to see the underlying sparse depth samples.
 
-Import a PLY at the timeline position it represents. It appears from that point onward in the current flight or replay. Window 2 awaits a result at startup. Toggle **Observations** to see the flight's accumulated sparse depth samples. A local mapper can publish timestamped PLY snapshots as the flight progresses. The timeline shows the latest snapshot available at that time. [Reconstruction interface](docs/spatial-flight-api.md#publish-reconstruction-snapshots)
+**Exposure lift** brightens the camera and RGB-D displays. Controllers receive the original sensor image.
+
+To review an external 3DGS result, import a binary little-endian **Gaussian PLY** at its corresponding timeline position. The PLY must share the scene's origin, axes, and scale. Choose the up axis before import. The viewer supports up to 1,000,000 splats and 256 MiB, including anisotropy, opacity, and base color. A local mapper can also publish time-stamped snapshots while the flight progresses. [Reconstruction interface](docs/spatial-flight-api.md#publish-reconstruction-snapshots)
 
 ## Compare grid strategies
 
