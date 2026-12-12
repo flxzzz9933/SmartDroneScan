@@ -8,6 +8,31 @@ import unittest
 
 
 class PolicyCliTests(unittest.TestCase):
+    def test_look_around_plugin_uses_feedback_and_can_fly_without_a_gimbal(self):
+        examples = Path(__file__).resolve().parents[1] / 'examples'
+        load = run_path(str(examples / 'spatial-strategy.py'))['load_policy']
+        _, choose = load(examples / 'look-around.py')
+        origin = {'x': 0, 'y': 1, 'z': 0}
+        state = {
+            'pose': {'position': origin, 'bodyYaw': 0},
+            'camera': {'forward': {'x': 1, 'z': 0},
+                       'depth': {'width': 3, 'height': 3, 'values': [2.] * 9}},
+            'metrics': {'newVoxels': 100},
+            'gimbalEnabled': True,
+        }
+        move, fallback = choose(state, 0)
+        self.assertGreater(move['position']['x'], 0)
+        self.assertLess(move['cameraPitch'], 0)
+        self.assertEqual(fallback['position'], origin)
+        state['metrics']['newVoxels'] = 0
+        state['camera']['depth']['values'][4] = None
+        state['gimbalEnabled'] = False
+        scan = next(choose(state, 1))
+        self.assertEqual(scan['position']['x'], 0)
+        self.assertGreater(scan['bodyYaw'], move['bodyYaw'])
+        self.assertNotIn('cameraYaw', scan)
+        self.assertNotIn('cameraPitch', scan)
+
     def test_mapper_subsamples_both_ends_and_never_mutates_planning_depth(self):
         script = run_path(str(Path(__file__).resolve().parents[1] / 'examples' / 'spatial-strategy.py'))
         camera = {k: {} for k in ('position', 'forward', 'right', 'up', 'intrinsics', 'rgbDataUrl')}

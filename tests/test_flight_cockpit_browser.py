@@ -429,6 +429,44 @@ class FlightCockpitBrowserTests(unittest.TestCase):
             expect(page.locator('#spatialApi')).to_have_text('Last policy · Follow-up controller')
             expect(page.locator('#algorithmSummary')).to_contain_text('No steps recorded.')
 
+    def test_triangle_limit_applies_to_3d_even_with_a_navigation_grid(self):
+        from playwright.sync_api import expect
+
+        sample = WORKBENCH / 'examples' / 'inspection-lab.glb'
+        grid = {
+            'schema': 'smartdronescan-navigation-v1', 'width': 3, 'height': 3,
+            'start': {'x': 1, 'y': 1}, 'cameraRange': 2, 'obstacles': [],
+            'transform': {'originX': 0, 'originZ': 0, 'cellSize': 1, 'floorY': 0, 'flightY': 1},
+        }
+        with self.workbench(mode='grid') as (page, _):
+            # Exercise the real importer without allocating a two-million-face fixture.
+            source = (WORKBENCH / 'scene-navigation.mjs').read_text(encoding='utf-8')
+            page.route('**/scene-navigation.mjs', lambda route: route.fulfill(
+                content_type='text/javascript', body=source.replace('2_000_000', '1')))
+            page.reload()
+            page.locator('#showSceneImport').click()
+            status = page.locator('#sceneImportStatus')
+            page.locator('#sceneFile').set_input_files(sample)
+            expect(status).to_contain_text('load a navigation grid JSON')
+            page.locator('#navigationFile').set_input_files({
+                'name': 'grid.json', 'mimeType': 'application/json', 'buffer': json.dumps(grid).encode(),
+            })
+            expect(status).to_contain_text('3 × 3 navigation cells')
+            page.locator('#showSceneImport').click()
+            page.locator('button[data-flight-mode="spatial"]').click()
+            note = page.locator('#scene-note')
+            expect(note).to_contain_text('Simplify the mesh')
+            expect(note).to_be_visible()
+            expect(note).not_to_contain_text('JSON')
+            page.locator('#showSceneImport').click()
+            page.locator('#sceneFile').set_input_files([])
+            page.locator('#sceneFile').set_input_files(sample)
+            expect(status).to_contain_text('3D flight')
+            expect(status).to_be_visible()
+            expect(status).not_to_contain_text('JSON')
+            page.locator('button[data-flight-mode="grid"]').click()
+            expect(note).to_contain_text('Navigation grid from JSON')
+
     def test_bare_url_opens_3d_catalog_default_and_lists_other_scenes(self):
         from playwright.sync_api import expect
 

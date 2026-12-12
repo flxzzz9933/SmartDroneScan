@@ -536,7 +536,7 @@ function runComparison(reset) {
       updateReconstruction(null);
       byId("spatialLegend").hidden = true;
       for (const control of [play, scrubber, previous, next, byId("latest"), byId("export")]) control.disabled = true;
-      spatial.open({ mesh, layout });
+      return spatial.open({ mesh, layout });
     }
     return;
   }
@@ -603,7 +603,13 @@ async function importScene(getFile, { sample = false, dataset = null, restore = 
     if (dataset) {
       note.textContent = dataset.name + " · " + message;
       note.toggleAttribute("data-error", isError);
-    } else importMessage(message, isError);
+    } else {
+      importMessage(message, isError);
+      if (isError && byId("sceneImport").hidden) {
+        note.textContent = message;
+        note.dataset.error = "";
+      }
+    }
   };
   updateStatus(dataset ? "Loading the dataset model…" : sample ? "Opening sample…" : "Reading the GLB…");
   let model;
@@ -630,7 +636,9 @@ async function importScene(getFile, { sample = false, dataset = null, restore = 
     updateStatus(sidecar ? "Checking the navigation grid…" : "Finding a navigable floor…");
     await new Promise((resolve) => setTimeout(resolve, 0));
     if (sidecar?.size > 1024 * 1024) throw new Error("Choose a navigation JSON below 1 MiB.");
-    const triangles = sidecar ? null : library.collectSceneTriangles(model.root, navigationTools.MAX_NAVIGATION_TRIANGLES);
+    const gridOnly = mode === "grid";
+    const triangles = sidecar && gridOnly ? null
+      : library.collectSceneTriangles(model.root, navigationTools.MAX_NAVIGATION_TRIANGLES, { gridOnly });
     const navigation = sidecar
       ? navigationTools.parseSceneNavigation(await (dataset ? await getCatalogResource(sidecar) : sidecar).text(), metadata)
       : navigationTools.deriveSceneNavigation(triangles, { ...dataset?.navigationOptions, ...metadata });
@@ -711,7 +719,7 @@ async function openInitialScene() {
     failure = error.message;
   }
   scene.disabled = false;
-  runComparison(true);
+  await runComparison(true);
   if (failure) {
     note.textContent = failure + " Showing a synthetic test scene.";
     note.setAttribute("data-error", "");

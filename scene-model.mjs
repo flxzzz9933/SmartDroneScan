@@ -76,7 +76,7 @@ export function buildSyntheticModel(vertices, bounds) {
   return { root, bounds: new THREE.Box3(new THREE.Vector3(min.x, min.y, min.z), new THREE.Vector3(max.x, max.y, max.z)) };
 }
 
-export function collectSceneTriangles(root, maxTriangles) {
+export function collectSceneTriangles(root, maxTriangles, { gridOnly = false } = {}) {
   const meshes = [];
   let count = 0;
   root.traverseVisible((object) => {
@@ -94,7 +94,11 @@ export function collectSceneTriangles(root, maxTriangles) {
   });
   if (count === 0) throw new Error('The GLB contains no visible triangle meshes.');
   if (count > maxTriangles) {
-    throw new Error(`Automatic navigation supports up to ${maxTriangles.toLocaleString('en')} triangles. Load a navigation grid JSON for this mesh.`);
+    const limit = maxTriangles.toLocaleString('en');
+    if (gridOnly) {
+      throw new RangeError(`Automatic grid generation supports up to ${limit} triangles. Simplify the mesh or load a navigation grid JSON.`);
+    }
+    throw new RangeError(`3D flight supports up to ${limit} triangles. Simplify the mesh and re-export the GLB.`);
   }
   const result = new Float32Array(count * 9);
   const point = new THREE.Vector3();

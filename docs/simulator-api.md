@@ -60,7 +60,11 @@ const scene = {
 const result = simulate({ scene, viewPolicy: "nearest", routePlanner: "astar", steps: 30 });
 ```
 
-In the workbench, the imported GLB supplies the camera geometry. Navigation uses a plane at a fixed height with a regular grid of traversable and blocked cells. The workbench maps every grid center back onto the GLB coordinate system for perspective replay. This keeps the route, observation map, and camera aligned. Check the resulting flight map when using an older or multilevel scene.
+**Benchmark and Free flight** require the GLB geometry for collision checks and camera observations. Both modes support at most 2,000,000 visible triangles, counting each mesh instance. If the model exceeds this limit, simplify the mesh and export a new GLB. A navigation JSON cannot raise the 3D limit.
+
+**Grid comparison** can skip automatic grid generation when you provide a matching navigation JSON. This allows comparison with larger meshes within the 160 MiB GLB file limit. Without a JSON file, automatic grid generation also accepts at most 2,000,000 triangles.
+
+In Grid comparison, the imported GLB supplies the camera geometry. Navigation uses a plane at a fixed height with a regular grid of traversable and blocked cells. The workbench maps every grid center back onto the GLB coordinate system for perspective replay. This keeps the route, observation map, and camera aligned. Check the resulting flight map when using an older or multilevel scene.
 
 To use a precomputed grid, select a JSON file alongside the GLB. The `transform` coordinates are meters in the scene's Y-up coordinate system after applying the up-axis choice. Grid `x` increases along world X and grid `y` increases along world Z. The grid's origin is its outer corner. The first cell center is half a cell from the origin along both axes.
 
